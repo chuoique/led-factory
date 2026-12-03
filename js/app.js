@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.24';
+const APP_VERSION = 'LED Factory 0.25';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -217,6 +217,7 @@ function screenMain() {
       langFlags(screenMain),
       myRole() !== 'customer' && h('button', { class: 'hbtn', title: 'Tìm nhanh', 'aria-label': 'Tìm nhanh', onclick: quickSearch }, '🔍'),
       myRole() !== 'customer' && h('button', { class: 'hbtn', title: 'Quét mã', 'aria-label': 'Quét mã', onclick: scanSheet }, '📷'),
+      myRole() !== 'customer' && h('button', { class: 'hbtn', title: 'Nhạc', 'aria-label': 'Nhạc', onclick: musicSheet }, '🎵'),
       connBadge())),
     h('div', { id: 'banner' }),
     h('main', { class: 'wrap', id: 'view' }),
@@ -1677,6 +1678,114 @@ async function unknownCodeSheet(r) {
     [attach, can('parts.save') && h('button', { class: 'btn ghost', onclick: () => { close(); partEdit({ category: 'part', mpn: r.mpn || '', name: g.name || r.mpn || '', spec: g.val || '', package: g.pkg || '', _codes: codes }); } }, '+ Linh kiện mới')]);
 }
 // Camera: đọc QR bằng jsQR (chạy trong trình duyệt, cần trang https)
+// ---------- Nhạc: điều khiển Winamp trên máy chủ (plugin gen_remote; máy chủ chuyển lệnh qua 127.0.0.1) ----------
+async function musicSheet() {
+  let st = null, at = 0, dragSeek = false, volT = 0, lyr = [], lkey = -1, plist = [], lastLi = -2, timer = 0, timer2 = 0, lastErr = '';
+  const fmt = ms => { if (!(ms >= 0)) return '0:00'; const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); };
+  const title = h('div', { class: 'mu-title' }, '—'), sub = h('div', { class: 'muted small' }), err = h('p', { class: 'muted small', hidden: true });
+  const seek = h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Vị trí' });
+  const tpos = h('span', {}, '0:00'), tlen = h('span', {}, '0:00');
+  const ib = (ic, label, fn, cls) => h('button', { class: 'mu-b ' + (cls || ''), 'aria-label': label, title: label, onclick: fn }, ic);
+  const bplay = ib('▶', 'Phát/Tạm dừng', () => cmd(st && st.st ? 'pause' : 'play'), 'big');
+  const bshuf = h('button', { class: 'btn ghost small', onclick: () => cmd('shuffle') }, '🔀 Ngẫu nhiên');
+  const brep = h('button', { class: 'btn ghost small', onclick: () => cmd('repeat') }, '🔁 Lặp lại');
+  const vol = h('input', { type: 'range', min: 0, max: 255, value: 200, 'aria-label': 'Âm lượng' });
+  const lprev = h('div', { class: 'muted small' }), lcur = h('div', { class: 'mu-lcur' }), lnext = h('div', { class: 'muted small' });
+  const lnone = h('div', { class: 'muted small' }, 'Không có lời bài hát (.lrc)');
+  const q = h('input', { placeholder: 'Tìm trong danh sách phát…', autocomplete: 'off' });
+  const ul = h('div', { class: 'mu-pl' });
+  const nowPos = () => { if (!st) return 0; let p = st.pos; if (st.st === 1) p += performance.now() - at; return st.len > 0 ? Math.min(p, st.len) : p; };
+  const parseLrc = t => {
+    const out = []; let off = 0;
+    for (const line of String(t || '').split(/\r?\n/)) {
+      const m = line.match(/^\[offset:\s*([+-]?\d+)\s*\]/i); if (m) { off = +m[1]; continue; }
+      const re = /\[(\d{1,4}):(\d{2})(?:[.:](\d{1,3}))?\]/y; const times = []; let x, end = 0;
+      while ((x = re.exec(line))) { times.push((+x[1] * 60 + +x[2]) * 1000 + (x[3] ? +(x[3] + '00').slice(0, 3) : 0)); end = re.lastIndex; }
+      const txt = line.slice(end).trim();
+      if (txt) for (const tm of times) out.push({ t: tm - off, s: txt });
+    }
+    return out.sort((a, b) => a.t - b.t);
+  };
+  const showLyric = p => {
+    lnone.hidden = lyr.length > 0;
+    if (!lyr.length) { lprev.textContent = lcur.textContent = lnext.textContent = ''; lastLi = -2; return; }
+    let lo = 0, hi = lyr.length - 1, i = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (lyr[m].t <= p) { i = m; lo = m + 1; } else hi = m - 1; }
+    if (i === lastLi) return; lastLi = i;
+    lprev.textContent = i > 0 ? lyr[i - 1].s : ''; lcur.textContent = i >= 0 ? lyr[i].s : '♪';
+    lnext.textContent = lyr[i + 1] ? lyr[i + 1].s : (i >= 0 ? T('♪ Hết lời ♪') : '');
+  };
+  const markCur = () => { for (const r of ul.children) r.classList.toggle('cur', st && +r.dataset.i === st.idx); };
+  const renderPl = () => {
+    const k = vn(q.value.trim()); let n = 0;
+    ul.replaceChildren(...plist.map((t, i) => [t, i]).filter(([t]) => !k || vn(t).includes(k)).filter(() => ++n <= 500)
+      .map(([t, i]) => { const r = h('button', { type: 'button', class: 'mu-row' }, h('span', { class: 'muted' }, String(i + 1)), String(t)); r.dataset.i = i; return r; }));
+    markCur();
+  };
+  const loadPl = () => api('music.playlist', {}, true).then(l => { plist = Array.isArray(l) ? l : []; renderPl(); }).catch(() => {});
+  const loadLyr = () => { lyr = []; showLyric(0); api('music.lyrics', {}, true).then(r => { lyr = parseLrc(r && r.text); lastLi = -2; showLyric(nowPos()); }).catch(() => {}); };
+  async function poll() {
+    if (!document.body.contains(ul)) return stop();
+    try {
+      const s = await api('music.status', {}, true); st = s; at = performance.now(); err.hidden = true; lastErr = '';
+      title.textContent = s.count ? s.title : T('(Danh sách phát trống)');
+      sub.textContent = s.count ? `${T('Bài')} ${s.idx + 1} / ${s.count}${s.st === 3 ? ' · ' + T('Tạm dừng') : s.st === 0 ? ' · ' + T('Đã dừng') : ''}` : '';
+      bplay.textContent = s.st === 1 ? '⏸' : '▶';
+      bshuf.classList.toggle('on', !!s.shuf); brep.classList.toggle('on', !!s.rep);
+      if (performance.now() - volT > 1500) vol.value = s.vol;
+      if (s.key !== lkey) { lkey = s.key; loadLyr(); }
+      if (plist.length !== s.count) loadPl(); else markCur();
+    } catch (e) {
+      if (e.message !== lastErr) { lastErr = e.message; err.textContent = e.message; err.hidden = false; }
+    }
+  }
+  function tick() {
+    if (!document.body.contains(ul)) return stop();
+    if (!st) return;
+    const p = nowPos();
+    tpos.textContent = fmt(dragSeek ? seek.value / 1000 * st.len : p); tlen.textContent = fmt(st.len);
+    if (!dragSeek) seek.value = st.len > 0 ? Math.round(p / st.len * 1000) : 0;
+    showLyric(p);
+  }
+  function stop() { clearInterval(timer); clearInterval(timer2); }
+  function cmd(c) { api('music.cmd', { c }).then(() => setTimeout(poll, 250)).catch(() => {}); }
+  seek.addEventListener('input', () => { dragSeek = true; tick(); });
+  seek.addEventListener('change', () => {
+    if (st && st.len > 0) { const ms = Math.round(seek.value / 1000 * st.len); api('music.seek', { ms }).then(() => { st.pos = ms; at = performance.now(); lastLi = -2; }).catch(() => {}); }
+    dragSeek = false; setTimeout(poll, 300);
+  });
+  let vt = 0;
+  vol.addEventListener('input', () => { volT = performance.now(); clearTimeout(vt); vt = setTimeout(() => api('music.vol', { v: +vol.value }, true).catch(() => {}), 120); });
+  q.addEventListener('input', renderPl);
+  ul.addEventListener('click', e => { const r = e.target.closest('.mu-row'); if (r) api('music.play', { i: +r.dataset.i }).then(() => setTimeout(poll, 400)).catch(() => {}); });
+  const settings = myRole() === 'owner' && can('music.config') && h('button', { class: 'btn ghost small', onclick: musicConfig }, '⚙ Cài đặt');
+  sheet('🎵 Nhạc', h('div', { class: 'mu' },
+    h('div', { class: 'card' }, title, sub, err, seek, h('div', { class: 'row between small muted' }, tpos, tlen),
+      h('div', { class: 'mu-btns' }, ib('⏮', 'Bài trước', () => cmd('prev')), bplay, ib('⏭', 'Bài sau', () => cmd('next')), ib('⏹', 'Dừng', () => cmd('stop'))),
+      h('div', { class: 'row' }, bshuf, brep, settings),
+      h('div', { class: 'row mu-vol' }, h('span', {}, '🔊'), vol)),
+    h('div', { class: 'card mu-lyr' }, lprev, lcur, lnext, lnone),
+    h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, q), h('button', { class: 'btn ghost small', onclick: loadPl }, 'Tải lại')), ul)));
+  poll();
+  timer = setInterval(() => { if (!document.hidden) poll(); }, 1500);
+  timer2 = setInterval(tick, 250);
+}
+async function musicConfig() {
+  const c = await api('music.config', {});
+  const port = h('input', { type: 'number', min: 1, max: 65535, value: c.port });
+  const pin = h('input', { type: 'password', autocomplete: 'off', placeholder: c.has_pin ? 'Đã đặt — để trống nếu giữ nguyên' : 'Trống = không dùng PIN' });
+  const clr = h('input', { type: 'checkbox' });
+  const btn = h('button', { class: 'btn' }, 'Lưu');
+  const close = sheet('Cài đặt nhạc', h('div', {},
+    h('p', { class: 'muted small' }, 'Winamp (có plugin Winamp Remote) phải chạy trên cùng máy với máy chủ. Cổng và PIN phải trùng với gen_remote.ini (port=, pin=). Nên đặt bind=127.0.0.1 để chỉ máy chủ gọi được Winamp.'),
+    field('Cổng Winamp Remote', port), field('PIN', pin),
+    c.has_pin && h('label', { class: 'row' }, clr, T('Bỏ PIN'))), [btn]);
+  btn.onclick = () => {
+    const a = { port: +port.value };
+    if (clr.checked) a.pin = ''; else if (pin.value) a.pin = pin.value;
+    busy(btn, api('music.config', a).then(() => { toast('Đã lưu'); close(); }).catch(() => {}));
+  };
+}
 async function scanSheet() {
   if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
     return toast('Quét bằng camera cần bản app https (app cài từ GitHub, hoặc https://IP:8543)', true);
