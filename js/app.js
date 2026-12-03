@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.26';
+const APP_VERSION = 'LED Factory 0.27';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1779,40 +1779,105 @@ async function musicSheet() {
   timer = setInterval(() => { if (!document.hidden) poll(); }, 1500);
   timer2 = setInterval(tick, 250);
 }
-// Duyệt thư mục nhạc trên máy chủ (chỉ các thư mục music_dirs trong gen_remote.ini): chạm tệp = phát ngay, ＋ = thêm vào cuối
+// Duyệt thư mục trên máy chủ, kiểu File Explorer. Quản lý: truy cập nhanh + mọi ổ đĩa (máy chủ kiểm quyền);
+// nhân viên khác: chỉ các thư mục nhạc (music_dirs trong gen_remote.ini). Chạm tệp = phát ngay, ＋ = thêm vào cuối.
 async function musicBrowse(changed) {
-  const roots = await api('music.roots', {});
-  if (!roots.length) return toast('Chưa có thư mục nhạc: đặt music_dirs= trong gen_remote.ini trên máy chủ (Winamp → Preferences → Plug-ins → Winamp Remote)', true);
-  let r = 0, path = [];
-  const crumbs = h('div', { class: 'mu-crumbs' }), list = h('div', { class: 'mu-pl tall' }), q = h('input', { placeholder: 'Lọc trong thư mục này…', autocomplete: 'off' });
-  let cur = { dirs: [], files: [] };
-  const rel = name => path.concat(name ? [name] : []).join('/');
-  const add = (name, play) => api('music.add', { r, p: rel(name), play }).then(x => {
+  const R = await api('music.roots', { all: true });
+  const music = R.music || [], all = !!R.all;
+  if (!all && !music.length) return toast('Chưa có thư mục nhạc: đặt music_dirs= trong gen_remote.ini trên máy chủ (Winamp → Preferences → Plug-ins → Winamp Remote)', true);
+  // vị trí: null = trang chủ; { a: 'C:\\x' } = đường dẫn tuyệt đối (Quản lý); { r, parts: [] } = trong thư mục nhạc r
+  let loc = null, cur = null, sortBy = 'name';
+  const head = h('div', { class: 'fx-head' }), body = h('div', { class: 'fx-body' }), foot = h('div', { class: 'muted small fx-foot' });
+  const q = h('input', { placeholder: 'Lọc trong thư mục này…', autocomplete: 'off' });
+  const sortSel = h('select', { onchange: e => { sortBy = e.target.value; render(); } },
+    h('option', { value: 'name' }, T('Tên')), h('option', { value: 'date' }, T('Ngày sửa')), h('option', { value: 'size' }, T('Kích thước')));
+  const tools = h('div', { class: 'row fx-tools' }, h('div', { class: 'grow' }, q), sortSel);
+  const size = b => b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+  const when = t => t ? `${dmy(t)} ${hm(t)}` : '';
+  const sep = p => (p.endsWith('\\') ? p : p + '\\');
+  const args = name => loc.a != null ? { a: name ? sep(loc.a) + name : loc.a } : { r: loc.r, p: loc.parts.concat(name ? [name] : []).join('/') };
+  const go = l => { loc = l; q.value = ''; load(); };
+  const up = () => {
+    if (!loc) return;
+    if (loc.a != null) { const p = loc.a.replace(/\\+$/, ''), i = p.lastIndexOf('\\'); return go(i < 0 || p.length <= 2 ? null : { a: i === 2 ? p.slice(0, 3) : p.slice(0, i) }); }
+    if (loc.parts.length) return go({ r: loc.r, parts: loc.parts.slice(0, -1) });
+    go(all || music.length > 1 ? null : loc);
+  };
+  const add = (name, play) => api('music.add', Object.assign(args(name), { play })).then(x => {
     toast(play ? T('Đang phát') + ': ' + name : `${T('Đã thêm')} ${x.added} ${T('bài')}`); changed();
   }).catch(() => {});
-  const render = () => {
-    const k = vn(q.value.trim()), ok = n => !k || vn(n).includes(k);
-    crumbs.replaceChildren(
-      roots.length > 1 ? h('select', { onchange: e => { r = +e.target.value; path = []; load(); } }, roots.map(x => h('option', { value: x.i, selected: x.i === r }, x.name)))
-        : h('button', { class: 'btn ghost small', onclick: () => { path = []; load(); } }, '🏠 ' + roots[0].name),
-      ...path.map((d, i) => h('button', { class: 'btn ghost small', onclick: () => { path = path.slice(0, i + 1); load(); } }, '› ' + d)));
-    const rows = [];
-    if (path.length) rows.push(h('div', { class: 'mu-row' }, h('button', { type: 'button', class: 'mu-name', onclick: () => { path.pop(); load(); } }, '⬆ ..')));
-    for (const d of cur.dirs.filter(ok)) rows.push(h('div', { class: 'mu-row' },
-      h('button', { type: 'button', class: 'mu-name', onclick: () => { path.push(d); load(); } }, '📁 ' + d),
-      h('button', { type: 'button', class: 'mu-x', title: 'Thêm cả thư mục', 'aria-label': 'Thêm cả thư mục', onclick: () => add(d, false) }, '＋')));
-    for (const f of cur.files.filter(ok)) rows.push(h('div', { class: 'mu-row' },
-      h('button', { type: 'button', class: 'mu-name', title: 'Phát ngay', onclick: () => add(f, true) }, '🎵 ' + f),
-      h('button', { type: 'button', class: 'mu-x', title: 'Thêm vào cuối danh sách', 'aria-label': 'Thêm vào cuối danh sách', onclick: () => add(f, false) }, '＋')));
-    if (!cur.dirs.length && !cur.files.length) rows.push(h('p', { class: 'muted small' }, 'Thư mục trống'));
-    list.replaceChildren(...rows);
+  const crumbs = () => {
+    const c = [h('button', { class: 'fx-crumb', title: 'Trang chủ', onclick: () => go(null) }, '🏠')];
+    if (loc && loc.a != null) {
+      const parts = loc.a.replace(/\\+$/, '').split('\\');
+      parts.forEach((p, i) => c.push(h('span', { class: 'muted' }, '›'), h('button', { class: 'fx-crumb', onclick: () => go({ a: i ? parts.slice(0, i + 1).join('\\') : parts[0] + '\\' }) }, p)));
+    } else if (loc) {
+      c.push(h('span', { class: 'muted' }, '›'), h('button', { class: 'fx-crumb', onclick: () => go({ r: loc.r, parts: [] }) }, '🎵 ' + music[loc.r].name));
+      loc.parts.forEach((p, i) => c.push(h('span', { class: 'muted' }, '›'), h('button', { class: 'fx-crumb', onclick: () => go({ r: loc.r, parts: loc.parts.slice(0, i + 1) }) }, p)));
+    }
+    head.replaceChildren(h('button', { class: 'fx-up', title: 'Lên thư mục cha', 'aria-label': 'Lên thư mục cha', disabled: !loc, onclick: up }, '⬆'), h('div', { class: 'fx-crumbs' }, c));
+    const cs = head.querySelector('.fx-crumbs'); cs.scrollLeft = cs.scrollWidth;
   };
-  const load = () => { q.value = ''; list.replaceChildren(h('p', { class: 'muted small' }, 'Đang tải…'));
-    api('music.browse', { r, p: rel() }).then(x => { cur = x; render(); }).catch(() => { cur = { dirs: [], files: [] }; render(); }); };
+  const tile = (ic, name, sub, onclick, extra) => h('button', { type: 'button', class: 'fx-tile', onclick }, h('span', { class: 'fx-ic' }, ic),
+    h('span', { class: 'fx-tn' }, h('b', {}, name), sub && h('span', { class: 'muted small' }, sub), extra));
+  function home() {
+    tools.style.display = 'none'; foot.textContent = '';
+    const out = [];
+    if (all && (R.quick || []).length) {
+      const IC = { Desktop: '🖥', Downloads: '⬇', Music: '🎵', Videos: '🎬', Documents: '📄' };
+      out.push(h('h3', { class: 'fx-sec' }, 'Truy cập nhanh'), h('div', { class: 'fx-grid' }, R.quick.map(x => tile(IC[x.name] || '📁', T(x.name), '', () => go({ a: x.path })))));
+    }
+    if (all && (R.drives || []).length) {
+      const IC = { fixed: '💽', usb: '🔌', net: '🌐', cd: '💿' };
+      out.push(h('h3', { class: 'fx-sec' }, 'Ổ đĩa'), h('div', { class: 'fx-grid' }, R.drives.map(d => {
+        const name = `${d.label || T(d.type === 'usb' ? 'Ổ di động' : d.type === 'net' ? 'Ổ mạng' : d.type === 'cd' ? 'Ổ CD' : 'Ổ đĩa')} (${d.path.slice(0, 2)})`;
+        const pct = d.total ? Math.round((1 - d.free / d.total) * 100) : 0;
+        return tile(IC[d.type] || '💽', name, d.ready ? `${size(d.free)} ${T('trống')} / ${size(d.total)}` : T('Chưa sẵn sàng'),
+          () => d.ready ? go({ a: d.path }) : toast('Ổ chưa sẵn sàng', true),
+          d.ready ? h('span', { class: 'fx-bar' + (pct > 90 ? ' full' : '') }, h('i', { style: `width:${pct}%` })) : null);
+      })));
+    }
+    if (music.length) out.push(h('h3', { class: 'fx-sec' }, 'Thư mục nhạc'), h('div', { class: 'fx-grid' },
+      music.map(m => tile('🎵', m.name, all ? m.path : '', () => go(all && m.path ? { a: m.path } : { r: m.i, parts: [] })))));
+    body.replaceChildren(...out);
+  }
+  function render() {
+    if (!loc) return home();
+    tools.style.display = '';
+    if (!cur) return;
+    const k = vn(q.value.trim()), ok = n => !k || vn(n).includes(k);
+    const D = cur.dirs.map((n, i) => ({ n, t: (cur.di || [])[i] || 0 })).filter(x => ok(x.n));
+    const F = cur.files.map((n, i) => ({ n, s: ((cur.fi || [])[i] || [])[0] || 0, t: ((cur.fi || [])[i] || [])[1] || 0 })).filter(x => ok(x.n));
+    const cmp = sortBy === 'date' ? (a, b) => b.t - a.t : sortBy === 'size' ? (a, b) => b.s - a.s : null;
+    if (cmp) { D.sort(cmp); F.sort(cmp); }
+    const rows = [];
+    if (cur.files.length || cur.dirs.length) rows.push(h('div', { class: 'row fx-all' },
+      h('button', { class: 'btn ghost small', onclick: () => add('', false) }, '＋ Thêm cả thư mục này')));
+    for (const d of D) rows.push(h('div', { class: 'mu-row' },
+      h('button', { type: 'button', class: 'mu-name', onclick: () => go(loc.a != null ? { a: sep(loc.a) + d.n } : { r: loc.r, parts: loc.parts.concat([d.n]) }) },
+        h('span', { class: 'fx-i' }, '📁'), h('span', { class: 'fx-n' }, d.n, h('small', { class: 'muted' }, when(d.t)))),
+      h('button', { type: 'button', class: 'mu-x', title: 'Thêm cả thư mục', 'aria-label': 'Thêm cả thư mục', onclick: () => add(d.n, false) }, '＋')));
+    for (const f of F) rows.push(h('div', { class: 'mu-row' },
+      h('button', { type: 'button', class: 'mu-name', title: 'Phát ngay', onclick: () => add(f.n, true) },
+        h('span', { class: 'fx-i' }, /\.(mp4|m4v|mkv|webm|avi|flv|wmv|mov|mpe?g)$/i.test(f.n) ? '🎬' : /\.(m3u8?|pls)$/i.test(f.n) ? '📃' : '🎵'),
+        h('span', { class: 'fx-n' }, f.n, h('small', { class: 'muted' }, [when(f.t), f.s ? size(f.s) : ''].filter(Boolean).join(' · ')))),
+      h('button', { type: 'button', class: 'mu-x', title: 'Thêm vào cuối danh sách', 'aria-label': 'Thêm vào cuối danh sách', onclick: () => add(f.n, false) }, '＋')));
+    if (!D.length && !F.length) rows.push(h('p', { class: 'muted small' }, k ? 'Không có mục nào khớp' : 'Không có thư mục con hay tệp nhạc / video ở đây'));
+    body.replaceChildren(...rows);
+    foot.textContent = `${cur.dirs.length} ${T('thư mục')} · ${cur.files.length} ${T('tệp nhạc / video')}`;
+  }
+  function load() {
+    crumbs(); cur = null;
+    if (!loc) return render();
+    body.replaceChildren(h('p', { class: 'muted small' }, 'Đang tải…')); foot.textContent = '';
+    const want = loc;
+    api('music.browse', args('')).then(x => { if (want === loc) { cur = x; render(); } })
+      .catch(() => { if (want === loc) { cur = { dirs: [], files: [] }; render(); } });
+  }
   q.addEventListener('input', render);
-  sheet('➕ Thêm bài từ máy chủ', h('div', { class: 'mu' }, crumbs, q,
-    h('p', { class: 'muted small' }, 'Chạm tên bài để phát ngay, ＋ để thêm vào cuối danh sách (＋ ở thư mục: thêm cả thư mục).'), list));
-  load();
+  sheet('➕ Thêm bài từ máy chủ', h('div', { class: 'mu fx' }, head, tools, body, foot,
+    h('p', { class: 'muted small' }, 'Chạm tên bài để phát ngay · ＋ thêm vào cuối danh sách · chỉ hiện thư mục và tệp nhạc / video.')));
+  go(all || music.length > 1 ? null : { r: music[0].i, parts: [] });
 }
 async function musicConfig() {
   const c = await api('music.config', {});
