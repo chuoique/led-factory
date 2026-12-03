@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.27';
+const APP_VERSION = 'LED Factory 0.28';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1689,7 +1689,16 @@ async function musicSheet() {
   const bplay = ib('▶', 'Phát/Tạm dừng', () => cmd(st && st.st ? 'pause' : 'play'), 'big');
   const bshuf = h('button', { class: 'btn ghost small', onclick: () => cmd('shuffle') }, '🔀 Ngẫu nhiên');
   const brep = h('button', { class: 'btn ghost small', onclick: () => cmd('repeat') }, '🔁 Lặp lại');
-  const vol = h('input', { type: 'range', min: 0, max: 255, value: 200, 'aria-label': 'Âm lượng' });
+  const vol = h('input', { type: 'range', min: 0, max: 255, value: 200, 'aria-label': 'Âm lượng Winamp' });
+  // âm lượng hệ thống (loa Windows của máy chủ); máy chủ gửi kèm sv/sm trong music.status
+  const svol = h('input', { type: 'range', min: 0, max: 100, value: 50, 'aria-label': 'Âm lượng hệ thống' });
+  const svPct = h('span', { class: 'muted small mu-pct' }, '');
+  let svT = 0, svMute = false;
+  const bmute = h('button', { class: 'mu-b', title: 'Tắt/bật tiếng máy', 'aria-label': 'Tắt/bật tiếng máy',
+    onclick: () => { svT = performance.now(); api('music.sysvol', { mute: !svMute }, true).then(showSv).catch(() => {}); } }, '🔊');
+  const svRow = h('div', { class: 'row mu-vol', hidden: true }, bmute, h('span', { class: 'small muted' }, T('Máy')), svol, svPct);
+  const showSv = d => { if (!d) return; svMute = !!d.mute; bmute.textContent = svMute ? '🔇' : (d.v < 34 ? '🔈' : d.v < 67 ? '🔉' : '🔊');
+    bmute.classList.toggle('on', svMute); if (performance.now() - svT > 1500) svol.value = d.v; svPct.textContent = (performance.now() - svT > 1500 ? d.v : svol.value) + '%'; };
   const lprev = h('div', { class: 'muted small' }), lcur = h('div', { class: 'mu-lcur' }), lnext = h('div', { class: 'muted small' });
   const lnone = h('div', { class: 'muted small' }, 'Không có lời bài hát (.lrc)');
   const q = h('input', { placeholder: 'Tìm trong danh sách phát…', autocomplete: 'off' });
@@ -1734,6 +1743,7 @@ async function musicSheet() {
       bplay.textContent = s.st === 1 ? '⏸' : '▶';
       bshuf.classList.toggle('on', !!s.shuf); brep.classList.toggle('on', !!s.rep);
       if (performance.now() - volT > 1500) vol.value = s.vol;
+      if (s.sv != null) { svRow.hidden = false; showSv({ v: s.sv, mute: s.sm }); }
       if (s.key !== lkey) { lkey = s.key; loadLyr(); }
       if (plist.length !== s.count) loadPl(); else markCur();
     } catch (e) {
@@ -1757,6 +1767,9 @@ async function musicSheet() {
   });
   let vt = 0;
   vol.addEventListener('input', () => { volT = performance.now(); clearTimeout(vt); vt = setTimeout(() => api('music.vol', { v: +vol.value }, true).catch(() => {}), 120); });
+  let svt = 0;
+  svol.addEventListener('input', () => { svT = performance.now(); svPct.textContent = svol.value + '%'; clearTimeout(svt);
+    svt = setTimeout(() => api('music.sysvol', { v: +svol.value }, true).then(d => { svT = performance.now(); showSv(d); }).catch(() => {}), 120); });
   q.addEventListener('input', renderPl);
   ul.addEventListener('click', e => {
     const r = e.target.closest('.mu-row'); if (!r) return;
@@ -1771,7 +1784,7 @@ async function musicSheet() {
     h('div', { class: 'card' }, title, sub, err, seek, h('div', { class: 'row between small muted' }, tpos, tlen),
       h('div', { class: 'mu-btns' }, ib('⏮', 'Bài trước', () => cmd('prev')), bplay, ib('⏭', 'Bài sau', () => cmd('next')), ib('⏹', 'Dừng', () => cmd('stop'))),
       h('div', { class: 'row' }, bshuf, brep, settings),
-      h('div', { class: 'row mu-vol' }, h('span', {}, '🔊'), vol)),
+      h('div', { class: 'row mu-vol' }, h('span', {}, '🎵'), h('span', { class: 'small muted' }, 'Winamp'), vol), svRow),
     h('div', { class: 'card mu-lyr' }, lprev, lcur, lnext, lnone),
     h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, q), h('button', { class: 'btn small', onclick: () => musicBrowse(() => { plist = []; poll(); }) }, '➕ Thêm bài'),
       h('button', { class: 'btn ghost small', onclick: loadPl }, 'Tải lại')), ul)));
