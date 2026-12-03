@@ -161,8 +161,11 @@ pre.log{margin:0;font:11px/1.4 var(--mono);white-space:pre-wrap;word-break:break
 .mu-lyr{text-align:center;min-height:100px;display:flex;flex-direction:column;justify-content:center;gap:6px}
 .mu-lcur{font-size:19px;font-weight:600;color:var(--brand)}
 .mu-pl{max-height:45vh;overflow:auto;margin-top:8px}
-.mu-row{display:flex;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;color:var(--fg);padding:10px 6px;font:inherit;cursor:pointer}
-.mu-row span{min-width:2.5em;text-align:right;font-variant-numeric:tabular-nums}.mu-row.cur{color:var(--brand);font-weight:600}
+.mu-row{display:flex;align-items:stretch;border-bottom:1px solid var(--line)}.mu-row.gone{opacity:.35}
+.mu-name{flex:1;min-width:0;display:flex;gap:10px;text-align:left;border:0;background:none;color:inherit;padding:10px 6px;font:inherit;cursor:pointer;overflow-wrap:anywhere}
+.mu-x{flex:none;width:44px;border:0;background:none;color:var(--muted);font-size:16px;cursor:pointer}.mu-x:hover{color:var(--fg)}
+.mu-name span{min-width:2.5em;text-align:right;font-variant-numeric:tabular-nums}.mu-row.cur{color:var(--brand);font-weight:600}
+.mu-pl.tall{max-height:60vh}.mu-crumbs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}.mu-crumbs select{font:inherit;padding:6px}
 .hbtn{border:0;background:var(--soft);border-radius:99px;width:34px;height:34px;cursor:pointer;font-size:16px;flex:none}
 .qr{display:grid;justify-items:center;gap:6px;text-align:center}
 .qr img{width:180px;height:180px;image-rendering:pixelated;background:#fff;padding:8px;border-radius:10px}

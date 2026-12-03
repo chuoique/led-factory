@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.25';
+const APP_VERSION = 'LED Factory 0.26';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1719,7 +1719,8 @@ async function musicSheet() {
   const renderPl = () => {
     const k = vn(q.value.trim()); let n = 0;
     ul.replaceChildren(...plist.map((t, i) => [t, i]).filter(([t]) => !k || vn(t).includes(k)).filter(() => ++n <= 500)
-      .map(([t, i]) => { const r = h('button', { type: 'button', class: 'mu-row' }, h('span', { class: 'muted' }, String(i + 1)), String(t)); r.dataset.i = i; return r; }));
+      .map(([t, i]) => { const r = h('div', { class: 'mu-row' }, h('button', { type: 'button', class: 'mu-name' }, h('span', { class: 'muted' }, String(i + 1)), String(t)),
+        h('button', { type: 'button', class: 'mu-x', title: 'Xóa khỏi danh sách phát', 'aria-label': 'Xóa khỏi danh sách phát' }, '✕')); r.dataset.i = i; return r; }));
     markCur();
   };
   const loadPl = () => api('music.playlist', {}, true).then(l => { plist = Array.isArray(l) ? l : []; renderPl(); }).catch(() => {});
@@ -1757,7 +1758,14 @@ async function musicSheet() {
   let vt = 0;
   vol.addEventListener('input', () => { volT = performance.now(); clearTimeout(vt); vt = setTimeout(() => api('music.vol', { v: +vol.value }, true).catch(() => {}), 120); });
   q.addEventListener('input', renderPl);
-  ul.addEventListener('click', e => { const r = e.target.closest('.mu-row'); if (r) api('music.play', { i: +r.dataset.i }).then(() => setTimeout(poll, 400)).catch(() => {}); });
+  ul.addEventListener('click', e => {
+    const r = e.target.closest('.mu-row'); if (!r) return;
+    const i = +r.dataset.i;
+    if (e.target.closest('.mu-x')) {   // chỉ bỏ khỏi danh sách phát, không xóa tệp trên máy
+      r.classList.add('gone');
+      api('music.remove', { i }).then(() => { toast('Đã bỏ khỏi danh sách phát'); plist = []; poll(); }).catch(() => r.classList.remove('gone'));
+    } else api('music.play', { i }).then(() => setTimeout(poll, 400)).catch(() => {});
+  });
   const settings = myRole() === 'owner' && can('music.config') && h('button', { class: 'btn ghost small', onclick: musicConfig }, '⚙ Cài đặt');
   sheet('🎵 Nhạc', h('div', { class: 'mu' },
     h('div', { class: 'card' }, title, sub, err, seek, h('div', { class: 'row between small muted' }, tpos, tlen),
@@ -1765,23 +1773,61 @@ async function musicSheet() {
       h('div', { class: 'row' }, bshuf, brep, settings),
       h('div', { class: 'row mu-vol' }, h('span', {}, '🔊'), vol)),
     h('div', { class: 'card mu-lyr' }, lprev, lcur, lnext, lnone),
-    h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, q), h('button', { class: 'btn ghost small', onclick: loadPl }, 'Tải lại')), ul)));
+    h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, q), h('button', { class: 'btn small', onclick: () => musicBrowse(() => { plist = []; poll(); }) }, '➕ Thêm bài'),
+      h('button', { class: 'btn ghost small', onclick: loadPl }, 'Tải lại')), ul)));
   poll();
   timer = setInterval(() => { if (!document.hidden) poll(); }, 1500);
   timer2 = setInterval(tick, 250);
 }
+// Duyệt thư mục nhạc trên máy chủ (chỉ các thư mục music_dirs trong gen_remote.ini): chạm tệp = phát ngay, ＋ = thêm vào cuối
+async function musicBrowse(changed) {
+  const roots = await api('music.roots', {});
+  if (!roots.length) return toast('Chưa có thư mục nhạc: đặt music_dirs= trong gen_remote.ini trên máy chủ (Winamp → Preferences → Plug-ins → Winamp Remote)', true);
+  let r = 0, path = [];
+  const crumbs = h('div', { class: 'mu-crumbs' }), list = h('div', { class: 'mu-pl tall' }), q = h('input', { placeholder: 'Lọc trong thư mục này…', autocomplete: 'off' });
+  let cur = { dirs: [], files: [] };
+  const rel = name => path.concat(name ? [name] : []).join('/');
+  const add = (name, play) => api('music.add', { r, p: rel(name), play }).then(x => {
+    toast(play ? T('Đang phát') + ': ' + name : `${T('Đã thêm')} ${x.added} ${T('bài')}`); changed();
+  }).catch(() => {});
+  const render = () => {
+    const k = vn(q.value.trim()), ok = n => !k || vn(n).includes(k);
+    crumbs.replaceChildren(
+      roots.length > 1 ? h('select', { onchange: e => { r = +e.target.value; path = []; load(); } }, roots.map(x => h('option', { value: x.i, selected: x.i === r }, x.name)))
+        : h('button', { class: 'btn ghost small', onclick: () => { path = []; load(); } }, '🏠 ' + roots[0].name),
+      ...path.map((d, i) => h('button', { class: 'btn ghost small', onclick: () => { path = path.slice(0, i + 1); load(); } }, '› ' + d)));
+    const rows = [];
+    if (path.length) rows.push(h('div', { class: 'mu-row' }, h('button', { type: 'button', class: 'mu-name', onclick: () => { path.pop(); load(); } }, '⬆ ..')));
+    for (const d of cur.dirs.filter(ok)) rows.push(h('div', { class: 'mu-row' },
+      h('button', { type: 'button', class: 'mu-name', onclick: () => { path.push(d); load(); } }, '📁 ' + d),
+      h('button', { type: 'button', class: 'mu-x', title: 'Thêm cả thư mục', 'aria-label': 'Thêm cả thư mục', onclick: () => add(d, false) }, '＋')));
+    for (const f of cur.files.filter(ok)) rows.push(h('div', { class: 'mu-row' },
+      h('button', { type: 'button', class: 'mu-name', title: 'Phát ngay', onclick: () => add(f, true) }, '🎵 ' + f),
+      h('button', { type: 'button', class: 'mu-x', title: 'Thêm vào cuối danh sách', 'aria-label': 'Thêm vào cuối danh sách', onclick: () => add(f, false) }, '＋')));
+    if (!cur.dirs.length && !cur.files.length) rows.push(h('p', { class: 'muted small' }, 'Thư mục trống'));
+    list.replaceChildren(...rows);
+  };
+  const load = () => { q.value = ''; list.replaceChildren(h('p', { class: 'muted small' }, 'Đang tải…'));
+    api('music.browse', { r, p: rel() }).then(x => { cur = x; render(); }).catch(() => { cur = { dirs: [], files: [] }; render(); }); };
+  q.addEventListener('input', render);
+  sheet('➕ Thêm bài từ máy chủ', h('div', { class: 'mu' }, crumbs, q,
+    h('p', { class: 'muted small' }, 'Chạm tên bài để phát ngay, ＋ để thêm vào cuối danh sách (＋ ở thư mục: thêm cả thư mục).'), list));
+  load();
+}
 async function musicConfig() {
   const c = await api('music.config', {});
   const port = h('input', { type: 'number', min: 1, max: 65535, value: c.port });
+  const exe = h('input', { value: c.exe || '', autocomplete: 'off', spellcheck: 'false' });
   const pin = h('input', { type: 'password', autocomplete: 'off', placeholder: c.has_pin ? 'Đã đặt — để trống nếu giữ nguyên' : 'Trống = không dùng PIN' });
   const clr = h('input', { type: 'checkbox' });
   const btn = h('button', { class: 'btn' }, 'Lưu');
   const close = sheet('Cài đặt nhạc', h('div', {},
     h('p', { class: 'muted small' }, 'Winamp (có plugin Winamp Remote) phải chạy trên cùng máy với máy chủ. Cổng và PIN phải trùng với gen_remote.ini (port=, pin=). Nên đặt bind=127.0.0.1 để chỉ máy chủ gọi được Winamp.'),
     field('Cổng Winamp Remote', port), field('PIN', pin),
+    field('Tệp winamp.exe (máy chủ tự mở khi Winamp chưa chạy)', exe),
     c.has_pin && h('label', { class: 'row' }, clr, T('Bỏ PIN'))), [btn]);
   btn.onclick = () => {
-    const a = { port: +port.value };
+    const a = { port: +port.value, exe: exe.value.trim() };
     if (clr.checked) a.pin = ''; else if (pin.value) a.pin = pin.value;
     busy(btn, api('music.config', a).then(() => { toast('Đã lưu'); close(); }).catch(() => {}));
   };
