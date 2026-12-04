@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.28';
+const APP_VERSION = 'LED Factory 0.29';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -121,20 +121,43 @@ function guessName() {
   const ua = navigator.userAgent;
   return T(/iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Điện thoại Android' : /Windows/.test(ua) ? 'Máy tính Windows' : /Mac/.test(ua) ? 'Máy Mac' : 'Thiết bị');
 }
+// Mã ghép (theo máy chủ spa, 12/2026): 6 ký tự mã hệ thống + 20 ký tự bí mật (ghép kiểu 2: thêm khóa tạm ECDH).
+// Trong link / QR thì để sau dấu # (trình duyệt không gửi phần này lên mạng). Mã kiểu cũ 12 ký tự không còn dùng được.
+const codeFmt = c => [c.slice(0, 6), ...c.slice(6).match(/.{1,5}/g)].join('-');
+function pairCodeFrom(txt) {
+  const s = String(txt || '').trim();
+  const m = /[?&#]ghep=([A-Za-z0-9-]+)/.exec(s);
+  const c = (m ? m[1] : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return c.length === 26 ? codeFmt(c) : null;
+}
+const pairLink = code => location.origin + location.pathname + '#ghep=' + code;
+// link #ghep=… mở lại trong tab đang chạy app: chỉ phần sau # đổi nên trang không tải lại
+window.addEventListener('hashchange', () => { if (/^#ghep=/.test(location.hash) && !Conn.hasIdentity()) screenPair(); });
 function screenPair(msg) {
-  const code = h('input', { placeholder: 'XXXXXX-XXXXXX', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', class: 'big', maxlength: 16 });
+  const inLink = /[?&#]ghep=/.test(location.search + location.hash);
+  const fromLink = inLink ? pairCodeFrom(location.search + location.hash) : null;
+  if (inLink) { if (!fromLink) msg = msg || T('Mã trong link không còn dùng được. Hãy tạo mã mới.'); try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  const code = h('input', { placeholder: 'XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', class: 'mono', maxlength: 40, value: fromLink || '' });
   const name = h('input', { value: guessName(), maxlength: 40 });
   const st = h('p', { class: 'small muted' }, msg || '');
   const btn = h('button', { class: 'btn' }, 'Ghép máy');
-  btn.onclick = () => {
+  const pairNow = () => {
     st.textContent = T('Đang tìm máy chủ và ghép máy…');
     busy(btn, Conn.pair(code.value, name.value.trim()).then(() => boot()).catch(e => { st.textContent = T(e.message); }));
   };
-  $('#app').replaceChildren(h('div', { class: 'wrap center' }, h('div', { class: 'card' },
+  btn.onclick = pairNow;
+  code.addEventListener('keydown', e => { if (e.key === 'Enter') pairNow(); });
+  $('#app').replaceChildren(h('div', { class: 'wrap center' }, h('div', { class: 'card', style: 'display:grid;gap:12px' },
     cornerFlags(() => screenPair(msg)), LOGO(), h('h1', {}, 'Ghép máy với hệ thống'),
-    h('p', { class: 'muted small' }, 'Nhập mã ghép máy do quản trị tạo (Tài khoản → Điện thoại / máy tính), hoặc mã khởi tạo in trên cửa sổ máy chủ khi chạy lần đầu. Mỗi máy chỉ cần ghép một lần.'),
+    h('p', { class: 'muted small' }, 'Quét mã QR hoặc nhập mã ghép máy (26 ký tự) do quản trị tạo (Tài khoản → Điện thoại / máy tính), hoặc mã khởi tạo in trên cửa sổ máy chủ khi chạy lần đầu. Mỗi máy chỉ cần ghép một lần.'),
+    h('button', { class: 'btn ghost', onclick: () => qrCamera('Quét mã ghép máy', txt => {
+      const c = pairCodeFrom(txt);
+      if (!c) return toast(/[?&#]ghep=/.test(txt) ? 'Mã kiểu cũ không còn dùng được. Hãy tạo mã mới.' : 'Không phải mã ghép máy', true);
+      code.value = c; pairNow();
+    }) }, '📷 Quét mã QR'),
     field('Mã ghép máy', code), field('Tên máy này', name), btn, st,
     h('p', { class: 'small muted' }, APP_VERSION))));
+  if (fromLink) pairNow();
 }
 
 // ---------- màn hình: tạo quản trị / đăng nhập ----------
@@ -297,10 +320,26 @@ const can = op => {   // ẩn nút theo vai trò (máy chủ vẫn kiểm tra l�
     sales: ['customers.save', 'sales.create', 'sales.pay'] };
   return r === 'owner' || (P[r] || []).includes(op);
 };
-// UID: 24 hex, hiện dạng 8-8-8
+// UID: 24 hex, hiện dạng 8-8-8. Card FPGA R712: mã chip (DNA) 16 hex, hiện liền (vd 0340635851020738)
 const uidFmt = u => String(u || '').replace(/(.{8})(.{8})(.{8})/, '$1-$2-$3');
-const uidNorm = s => { const x = String(s || '').replace(/[-\s]/g, '').toUpperCase(); return /^[0-9A-F]{24}$/.test(x) ? x : null; };
-const uidFind = s => { const m = String(s || '').match(/([0-9A-Fa-f]{8})[-\s]?([0-9A-Fa-f]{8})[-\s]?([0-9A-Fa-f]{8})/); return m ? (m[1] + m[2] + m[3]).toUpperCase() : null; };
+const uidNorm = s => { const x = String(s || '').replace(/[-\s]/g, '').toUpperCase(); return /^([0-9A-F]{24}|[0-9A-F]{16})$/.test(x) ? x : null; };
+const uidFind = s => { const t = String(s || ''), m = t.match(/([0-9A-Fa-f]{8})[-\s]?([0-9A-Fa-f]{8})[-\s]?([0-9A-Fa-f]{8})/); if (m) return (m[1] + m[2] + m[3]).toUpperCase();
+  const d = t.match(/(?<![0-9A-Fa-f])([0-9A-Fa-f]{8})-?([0-9A-Fa-f]{8})(?![0-9A-Fa-f])/); return d ? (d[1] + d[2]).toUpperCase() : null; };
+const isR712 = u => /^[0-9A-F]{16}$/.test(String(u || '').replace(/[-\s]/g, '').toUpperCase());
+// trợ giúp LED Factory trên CHÍNH máy này (Windows): http://127.0.0.1:47815 (helper/src/usbuid.inc, r712.inc)
+async function helperCall(path, body, ms) {
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), ms || 8000);
+  try {
+    const res = await fetch('http://127.0.0.1:47815' + path, body ? { method: 'POST', body: JSON.stringify(body), signal: ctl.signal, cache: 'no-store' } : { signal: ctl.signal, cache: 'no-store' });
+    if (res.status === 404) throw new Error(T('Trợ giúp LED Factory trên máy này là bản cũ – cập nhật trợ giúp (bản 5 trở lên)'));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error(T('Trợ giúp LED Factory không trả lời kịp'));
+    if (e instanceof TypeError) throw new Error(T('Chưa chạy Trợ giúp LED Factory trên máy này (cần để nói chuyện với card qua dây mạng)'));
+    throw e;
+  } finally { clearTimeout(tm); }
+}
 async function refreshProducts() { S.products = await api('products.list', {}, true).catch(() => S.products || []); return S.products; }
 const segBar = (cur, items, onpick, add) => h('div', { class: 'seg' },
   items.map(([k, l, n]) => h('button', { class: k === cur ? 'on' : '', onclick: () => onpick(k) }, l, n != null && h('span', { class: 'n' }, n))),
@@ -441,17 +480,19 @@ async function vKeys(el) {
       copy.onclick = () => { (navigator.clipboard ? navigator.clipboard.writeText(r.line) : Promise.reject()).then(() => { copy.textContent = T('Đã sao chép'); })
         .catch(() => { const s = window.getSelection(), rg = document.createRange(); rg.selectNodeContents(line); s.removeAllRanges(); s.addRange(rg); try { document.execCommand('copy'); copy.textContent = T('Đã sao chép'); } catch (e) {} }); };
       const key = (String(r.line).match(/[0-9A-Fa-f]{128}/) || [''])[0];
+      const r712 = r.kind === 'r712';
       const saveMsg = h('p', { class: 'small' });
-      const save = h('button', { class: 'btn ghost', onclick: () => busy(save, saveToDevice(r.uid, key).then(drv => {
+      const save = h('button', { class: 'btn ghost', onclick: () => busy(save, (r712 ? r712Write(r.uid, key).then(c => T('Card số ') + c + T(' (mã chip ') + r.uid + T(') đã kích hoạt'))
+        : saveToDevice(r.uid, key).then(drv => T('Đã lưu mã vào config.json trên ổ ') + drv + T(' – Eject (Safely Remove) ổ rồi rút / cắm lại mạch'))).then(text => {
         saveMsg.style.color = 'var(--ok)';
-        saveMsg.textContent = T('Đã lưu mã vào config.json trên ổ ') + drv + T(' – Eject (Safely Remove) ổ rồi rút / cắm lại mạch');
+        saveMsg.textContent = text;
         save.textContent = T('✓ Đã lưu vào thiết bị');
-      }).catch(e => { saveMsg.style.color = 'var(--bad)'; saveMsg.textContent = e.message; })) }, '💾 Lưu vào thiết bị');
+      }).catch(e => { saveMsg.style.color = 'var(--bad)'; saveMsg.textContent = e.message; })) }, r712 ? '📡 Ghi vào card (qua dây mạng)' : '💾 Lưu vào thiết bị');
       if (!key) save.disabled = true;
       out.replaceChildren(h('div', { class: 'card' },
         h('div', { class: 'row' }, boardIcon(b), h('p', { style: 'color:var(--' + (r.again ? 'muted' : 'ok') + ')' }, r.again ? `Mạch ĐÃ CÓ MÃ (tạo ${b.key_at ? dmy(b.key_at) : ''}) – tạo lại mã, không tính mạch mới` : 'Mạch MỚI – đã vào Thành phẩm')),
-        h('div', { class: 'mono' }, 'UID ' + uidFmt(r.uid)),
-        h('p', { class: 'small muted' }, 'Dán dòng dưới vào config.json trên ổ CONFIG của mạch (thay dòng "id" cũ):'), line,
+        h('div', { class: 'mono' }, (r712 ? T('Card R712 · mã chip ') : 'UID ') + uidFmt(r.uid)),
+        h('p', { class: 'small muted' }, r712 ? 'Mã kích hoạt (ghi bằng nút "Ghi vào card", hoặc gửi cho xưởng dùng kich_hoat.bat):' : 'Dán dòng dưới vào config.json trên ổ CONFIG của mạch (thay dòng "id" cũ):'), line,
         h('div', { class: 'row' }, copy, h('button', { class: 'btn ghost', onclick: () => printLabels([b]) }, '🏷 In tem QR'), h('button', { class: 'btn ghost', onclick: () => boardDetail(r.uid) }, 'Chi tiết mạch'), save),
         saveMsg));
       uid.value = ''; msg.textContent = ''; ck(); reloadList();
@@ -461,14 +502,87 @@ async function vKeys(el) {
       !st.ready && h('div', { class: 'banner' }, 'Máy chủ', ' "', document.createTextNode(st.server || ''), '" ', 'không tạo được mã:', ' ', st.why || '', ' ',
         'Cài khóa riêng lên máy chủ này (giống key server: %LOCALAPPDATA%\\KeyServer\\ed25519_private.key) hoặc dùng máy chủ khác có khóa.'),
       two(field('Loại mạch', prod), field('Lệnh sản xuất', wo)),
-      field('UID (24 ký tự hex) – gõ, chọn / kéo thả file UID.TXT, hoặc bấm 1 mạch chưa có mã ở mục bên dưới', dz), msg, btn), out);
+      field('UID (24 ký tự hex) – gõ, chọn / kéo thả file UID.TXT, hoặc bấm 1 mạch chưa có mã ở mục bên dưới. Card R712: mã chip 16 ký tự hex', dz), msg, btn), out);
   }
+  // CARD FPGA R712: đọc mã chip (DNA) qua dây mạng và ghi mã kích hoạt - cần Trợ giúp LED Factory (bản 5+) và Npcap trên máy này
+  cards.push(r712Card(canIssue, st, () => reloadList()));
   // phan Mach (giu nguyen noi dung): bam mach CHUA co ID -> UID len o Lay ID; mach da co ID -> chi tiet
   const list = boardsCard(canIssue ? setUid : null);
   reloadList = list.load;
   cards.push(list.card);
   el.replaceChildren(...cards);
   ck(); await list.load();
+}
+
+// ---------- CARD FPGA R712: mã chip (DNA) + mã kích hoạt ----------
+// Trợ giúp trên máy này nói chuyện với card qua dây mạng (giống LED MPlayer): card sát máy tính là số 1, rồi 2, 3…
+// Mã = chữ ký Ed25519 của "R712" + mã chip (máy chủ ký, cùng khóa với mạch pixel). Mã chỉ chạy trên đúng chip của nó.
+async function r712Write(dna, key) {
+  const j = await helperCall('/r712/key', { dna, id: key }, 60000);   // card kiểm mã vài giây trước khi trả lời
+  if (!j.ok) throw new Error(j.why || T('Không ghi được mã'));
+  return j.card;
+}
+// đồng bộ khung hình giữa các card (firmware có lệnh C0 1C; card cũ / helper cũ: không có dòng này)
+function r712SyncLine(c) {
+  const y = c.sync;
+  if (y === undefined) return null;
+  if (!y) return h('div', { class: 's small muted' }, T('Đồng bộ khung hình: firmware này chưa có'));
+  const role = y.master ? T('CHỦ (card đầu chuỗi, phát nhịp)') : y.locked ? T('con, ĐÃ KHÓA theo card trước') : T('con, CHƯA khóa');
+  const el = h('div', { class: 's small' }, `${T('Đồng bộ')}: ${role} · ${T('gửi nhịp ra cổng')} ${y.out_port}` +
+    (y.master ? ` · ${T('đã gửi')} ${y.sent}` : ` · ${T('nhịp đã dùng')} ${y.used}, ${T('thiếu nhịp')} ${y.no_marker}, ${T('chờ')} ${y.wait_us} µs`));
+  el.style.color = `var(--${y.master || y.locked ? 'ok' : 'bad'})`;
+  return el;
+}
+function r712Card(canIssue, st, reload) {
+  const msg = h('p', { class: 'small muted' }, 'Cắm dây mạng từ máy này vào cổng VÀO của card đầu tiên, bật nguồn card, tắt LED MPlayer, rồi bấm Đọc mã chip.');
+  const box = h('div', { class: 'list' });
+  const say = (ok, text) => { msg.className = 'small'; msg.style.color = `var(--${ok ? 'ok' : 'bad'})`; msg.textContent = text; };
+  let found = [];
+  const issue = async (c, rowMsg, b) => {
+    const r = await api('keys.issue', { uid: c.dna, ...keyCtx });
+    const key = (String(r.line).match(/[0-9A-Fa-f]{128}/) || [''])[0];
+    if (!key) throw new Error(T('Máy chủ không trả mã'));
+    rowMsg.style.color = 'var(--muted)'; rowMsg.textContent = T('Đang ghi, card kiểm mã vài giây…');
+    const cid = await r712Write(c.dna, key);
+    c.licensed = true;
+    rowMsg.style.color = 'var(--ok)'; rowMsg.textContent = T('✓ Card số ') + cid + T(' đã kích hoạt');
+    if (b) { b.textContent = T('✓ Đã kích hoạt'); b.disabled = true; }
+    reload();
+  };
+  const draw = () => box.replaceChildren(...(found.length ? found.map(c => {
+    const rowMsg = h('div', { class: 's' }, !c.same ? T('Đọc mã chip không ổn định – không cấp mã') : c.licensed ? T('Đã kích hoạt') : T('CHƯA kích hoạt (khung đỏ)'));
+    rowMsg.style.color = `var(--${!c.same ? 'bad' : c.licensed ? 'ok' : 'bad'})`;
+    const b = h('button', { class: 'btn small' + (c.licensed ? ' ghost' : '') }, c.licensed ? 'Cấp lại & ghi' : 'Cấp & ghi mã');
+    b.disabled = !canIssue || !st.ready || !c.same;
+    b.onclick = e => { e.stopPropagation(); busy(b, issue(c, rowMsg, b).catch(er => { rowMsg.style.color = 'var(--bad)'; rowMsg.textContent = er.message; })); };
+    const copyDna = h('button', { class: 'btn ghost small', title: T('Sao chép mã chip') }, '⧉');
+    copyDna.onclick = e => { e.stopPropagation(); (navigator.clipboard ? navigator.clipboard.writeText(c.dna) : Promise.reject()).then(() => toast(T('Đã sao chép mã chip ') + c.dna)).catch(() => {}); };
+    return h('div', { class: 'item' }, h('div', { class: 'l' }, '#' + c.id), h('div', { class: 't mono' }, c.dna), h('div', { class: 'r row' }, copyDna, b), rowMsg,
+      r712SyncLine(c));
+  }) : []));
+  const read = h('button', { class: 'btn' }, '📡 Đọc mã chip');
+  read.onclick = () => busy(read, helperCall('/r712', null, 20000).then(j => {
+    if (!j.ok) { found = []; draw(); return say(false, j.why); }
+    found = j.cards || [];
+    draw();
+    const n = found.filter(c => !c.licensed).length;
+    say(true, `${T('Thấy')} ${found.length} card ${T('qua')} ${j.adapter || ''}` + (n ? ` · ${n} ${T('card chưa kích hoạt')}` : ` · ${T('tất cả đã kích hoạt')}`));
+  }).catch(e => say(false, e.message)));
+  const all = h('button', { class: 'btn ghost' }, 'Cấp & ghi cho mọi card chưa kích hoạt');
+  all.disabled = !canIssue || !st.ready;
+  all.onclick = () => busy(all, (async () => {
+    const todo = found.filter(c => c.same && !c.licensed);
+    if (!todo.length) return say(true, T('Không còn card nào chưa kích hoạt (bấm Đọc mã chip trước)'));
+    let ok = 0;
+    for (const c of todo) {
+      try { await issue(c, h('div'), null); ok++; } catch (e) { say(false, `Card ${c.id}: ${e.message}`); }
+    }
+    draw();
+    if (ok === todo.length) say(true, `${T('Đã kích hoạt')} ${ok} card`);
+  })());
+  return h('div', { class: 'card' }, h('h2', {}, 'Card R712 (FPGA) – mã chip & kích hoạt'),
+    canIssue && !st.ready && h('p', { class: 'small', style: 'color:var(--bad)' }, 'Máy chủ này chưa có khóa riêng: chỉ đọc được mã chip, chưa cấp được mã.'),
+    msg, h('div', { class: 'row' }, read, all), box);
 }
 
 // ---------- tem QR theo UID ----------
@@ -1286,9 +1400,10 @@ async function vDevices(el) {
     const end = Date.now() + r.expires_min * 60000;
     const left = h('p', { class: 'small muted' });
     const tm = setInterval(() => { const s = Math.max(0, Math.round((end - Date.now()) / 1000)); left.textContent = T(s ? `Hết hạn sau ${Math.floor(s / 60)}:${pad(s % 60)}` : 'Đã hết hạn'); if (!s) clearInterval(tm); }, 1000);
-    sheet('Mã ghép điện thoại / máy tính', h('div', { style: 'display:grid;gap:10px;text-align:center' },
-      h('div', { class: 'big', style: 'font-size:30px' }, r.code), left,
-      h('p', { class: 'small muted' }, 'Trên máy mới: mở app LED Factory → nhập mã này. Mã chỉ dùng được một lần.')));
+    sheet('Mã ghép điện thoại / máy tính', h('div', { style: 'display:grid;gap:10px;justify-items:center;text-align:center' },
+      h('div', { class: 'qr' }, qrImg(pairLink(r.code))),
+      h('div', { class: 'mono', style: 'font-size:20px;overflow-wrap:anywhere' }, r.code), left,
+      h('p', { class: 'small muted' }, 'Trên máy mới: mở app LED Factory → "📷 Quét mã QR" (hoặc quét bằng camera điện thoại khi cùng mạng nội bộ), hoặc gõ mã 26 ký tự. Mã chỉ dùng được một lần.')));
   }).catch(() => {});
   el.replaceChildren(h('div', { class: 'card' }, accSeg('devices'),
     h('p', { class: 'small muted' }, 'Điện thoại, máy tính đã ghép với hệ thống để dùng app. Mỗi máy ghép một lần; người dùng đăng nhập tài khoản của mình trên máy đó. Mất máy: bấm vào máy → Thu hồi.'),
@@ -1592,6 +1707,7 @@ function parseSupplierLabel(raw) {
 async function handleScan(raw) {
   const code = String(raw || '').trim();
   if (!code) return;
+  if (/[?&#]ghep=/.test(code)) return toast('Đây là mã ghép máy: quét bằng máy cần ghép.', true);
   if (S.purScan && S.purScan.alive()) {                 // đang mở phiếu nhập: thêm thẳng dòng vào phiếu
     document.querySelectorAll('.scrim').forEach((s, i, all) => { if (i === all.length - 1 && s.querySelector('video')) s.remove(); });
     return S.purScan(code);
@@ -1910,14 +2026,21 @@ async function musicConfig() {
     busy(btn, api('music.config', a).then(() => { toast('Đã lưu'); close(); }).catch(() => {}));
   };
 }
-async function scanSheet() {
-  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
-    return toast('Quét bằng camera cần bản app https (app cài từ GitHub, hoặc https://IP:8543)', true);
-  const video = h('video', { playsinline: true, muted: true, autoplay: true, style: 'width:100%;max-height:60vh;border-radius:10px;background:#000;object-fit:cover' });
-  const st = h('p', { class: 'small muted' }, 'Đang mở camera…');
+function scanSheet() {
   const manual = h('input', { placeholder: 'Hoặc gõ: UID mạch / KH-… / BH-… / mã linh kiện', autocapitalize: 'characters' });
   manual.addEventListener('keydown', e => { if (e.key === 'Enter') handleScan(manual.value); });
-  sheet('Quét mã', h('div', { style: 'display:grid;gap:8px' }, video, st, manual));
+  return qrCamera('Quét mã', handleScan, manual);
+}
+// Bảng camera dùng chung: đọc được mã -> đóng bảng, gọi onText(chuỗi)
+async function qrCamera(title, onText, extra) {
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (!extra) return toast('Quét bằng camera cần bản app https (https://IP:8543)', true);
+    return sheet(title, h('div', { style: 'display:grid;gap:8px' }, h('p', { class: 'small muted' }, 'Quét bằng camera cần bản app https (https://IP:8543)'), extra));
+  }
+  const video = h('video', { playsinline: true, muted: true, autoplay: true, style: 'width:100%;max-height:60vh;border-radius:10px;background:#000;object-fit:cover' });
+  const st = h('p', { class: 'small muted' }, 'Đang mở camera…');
+  const close = sheet(title, h('div', { style: 'display:grid;gap:8px' }, video, st, extra || null));
+  const handleScan = txt => { close(); onText(txt); };
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }); }
   catch (e) { st.textContent = T('Không mở được camera: ') + T(e.message) + T('. Kiểm tra quyền camera trong Cài đặt.'); return; }
@@ -2117,22 +2240,32 @@ async function vSystem(el) {
         h('button', { class: 'btn ghost', onclick: () => api('settings.save', { spa_name: name.value.trim() }).then(() => { toast('Đã lưu'); if (S.welcome) S.welcome.spa_name = name.value.trim(); }).catch(() => {}) }, 'Lưu tên')));
     }
     // Nhiều máy chủ + sao lưu Google Drive
+    // Ghi chú tình trạng máy chủ tự báo (Pi: chạy bằng RAM / thẻ nhớ…; máy Windows: tự cập nhật). "!" đầu = cảnh báo đỏ
+    const srvNote = n => n ? n.split('\n').filter(Boolean).map(l => h('div', { class: 'small', style: l.startsWith('!') ? 'color:var(--bad);font-weight:600' : 'color:var(--muted)' },
+      (l.startsWith('!') ? '⚠ ' : '') + l.replace(/^!\s*/, ''))) : null;
+    const verOf = v => v ? h('div', { class: 'small muted' }, `Phiên bản máy chủ: ${v}`) : null;
     const sy = await api('sync.status').catch(() => null);
     if (sy) {
       const g = sy.google || {};
       const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m} phút trước` : m < 2880 ? `${Math.round(m / 60)} giờ trước` : `${Math.round(m / 1440)} ngày trước`; };
+      // máy chủ đang tắt mà đã biết card mạng: nút "Bật máy" (kể cả máy chưa thấy từ lúc máy này khởi động)
+      const canWake = new Set((sy.wake || []).map(x => x.id));
+      const unseen = (sy.wake || []).filter(x => !sy.peers.some(p => p.id === x.id));
+      const unseenRows = unseen.map(x => h('div', {}, `⚪ ${x.name || x.id.slice(0, 8)} — ${T('đang tắt hoặc mất liên lạc')}`, wakeBtn(x)));
       cards.push(h('div', { class: 'card' }, h('h2', {}, 'Máy chủ & sao lưu'),
         h('dl', { class: 'kv' },
-          h('dt', {}, 'Máy này'), h('dd', {}, `${sy.server_name}${sy.leader ? ' · đang trực' : ''}`),
-          h('dt', {}, 'Máy chủ khác'), h('dd', {}, sy.peers.length ? sy.peers.map(p => h('div', {},
-            `${p.alive ? '🟢' : '⚪'} ${p.name || p.id.slice(0, 8)} — ${p.alive ? 'đồng bộ qua ' + p.via : 'mất liên lạc ' + p.seen_s + ' giây'}`)) : 'Chưa có (1 máy chủ)'),
+          h('dt', {}, 'Máy này'), h('dd', {}, `${sy.server_name}${sy.leader ? ' · đang trực' : ''}`, verOf(sy.verl), srvNote(sy.note)),
+          h('dt', {}, 'Máy chủ khác'), h('dd', {}, sy.peers.length || unseen.length ? [sy.peers.map(p => h('div', {},
+            `${p.alive ? '🟢' : '⚪'} ${p.name || p.id.slice(0, 8)} — ${p.alive ? 'đồng bộ qua ' + p.via : 'mất liên lạc ' + p.seen_s + ' giây'}`, verOf(p.verl), srvNote(p.note),
+            !p.alive && canWake.has(p.id) ? wakeBtn(p) : null)), unseenRows] : 'Chưa có (1 máy chủ)'),
           h('dt', {}, 'Google Drive'), h('dd', {}, !g.configured ? 'Chưa cài (chạy google-drive.bat trên máy chủ)'
             : !g.enabled ? 'Đang tắt' : [
               h('div', {}, `Nhật ký: ${g.journal_up ? 'đưa lên ' + ago(g.journal_up) : 'chưa đưa lên'}${g.pending ? ` · còn ${g.pending} thay đổi chờ` : ' · đã đủ'}`),
               h('div', {}, `Ảnh chụp toàn bộ: mỗi ${g.every_h} giờ · lần cuối ${g.last ? ago(g.last) : 'chưa có'}`),
               g.error && h('div', { style: 'color:var(--bad)' }, '⚠ ' + g.error)])),
-        h('p', { class: 'small muted' }, 'Thêm máy chủ: cài bản đóng gói trên máy mới bằng dữ liệu sao lưu của hệ thống — các máy tự tìm nhau (cùng mạng nội bộ hoặc qua Internet) và đồng bộ liên tục. Một máy hỏng, máy còn lại vẫn phục vụ đầy đủ.'),
-        S.me.role === 'sysadmin' && h('button', { class: 'btn ghost', onclick: trashSheet }, '🗑 Thùng rác (dữ liệu đã xóa)')));
+        h('p', { class: 'small muted' }, 'Các máy chủ tự tìm nhau (cùng mạng nội bộ hoặc qua Internet) và đồng bộ liên tục. Một máy hỏng, máy còn lại vẫn phục vụ đầy đủ.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: addServerSheet }, '➕ Thêm máy chủ'),
+          S.me.role === 'sysadmin' && h('button', { class: 'btn ghost', onclick: trashSheet }, '🗑 Thùng rác (dữ liệu đã xóa)'))));
     }
   }
   if (myRole() !== 'customer') {   // khách hàng: không cần các mục kỹ thuật
@@ -2140,6 +2273,106 @@ async function vSystem(el) {
     cards.push(h('details', { class: 'card' }, h('summary', {}, T('Nhật ký kỹ thuật')), h('pre', { class: 'log' }, S.log.slice(-120).map(T).join('\n'))));
   }
   el.replaceChildren(...cards);
+}
+// Thêm máy chủ mới bằng OTP (join.c): mở bằng mật khẩu (10 phút) -> máy mới hiện OTP -> nhập OTP ở đây -> máy mới được cấp khóa.
+// Đóng bảng này = ngừng nhận ngay. Ô đang gõ được giữ nguyên khi danh sách tự cập nhật.
+function addServerSheet() {
+  const pw = h('input', { type: 'password', autocomplete: 'current-password' });
+  const net = h('input', { type: 'checkbox', style: 'width:auto;flex:none' });
+  const openBtn = h('button', { class: 'btn' }, 'Bắt đầu thêm máy');
+  const note = h('div', { class: 'small', role: 'status' }), left = h('b', { class: 'mono' }), how = h('div', { class: 'small' });
+  const list = h('div', { style: 'display:grid;gap:10px' }), empty = h('p', { class: 'small muted' }, 'Đang chờ máy mới…');
+  const hist = h('div', { class: 'small muted' });
+  const closed = h('div', { style: 'display:grid;gap:10px' },
+    h('p', { class: 'small' }, 'Máy được thêm sẽ có TOÀN BỘ dữ liệu và khóa của hệ thống. Chỉ thêm máy do bạn quản lý.'),
+    field('Mật khẩu của bạn', pw),
+    h('label', { class: 'small', style: 'display:flex;gap:8px;align-items:center' }, net, h('span', {}, 'Cho phép qua Internet (chỉ bật khi máy mới ở mạng khác)')),
+    openBtn);
+  const opened = h('div', { style: 'display:none;gap:10px' },
+    h('div', {}, h('span', {}, 'Tự đóng sau '), left), how, list, empty,
+    h('p', { class: 'small', style: 'color:var(--bad)' }, 'Chỉ nhập OTP bạn đọc trực tiếp trên máy mới, hoặc trong tiện ích đang cài đúng máy đó. Người khác gọi hoặc nhắn OTP cho bạn: KHÔNG nhập.'));
+  const conf = h('div', { style: 'display:grid;gap:10px' });     // mã xác nhận: chỉ có sau khi OTP đúng
+  const box = h('div', { style: 'display:grid;gap:12px' }, note, conf, closed, opened, hist);
+  sheet('Thêm máy chủ', box);
+  let isOpen = false, srv = '', rows = new Map(), busyNow = false;
+  const row = x => {
+    const otp = h('input', { inputmode: 'numeric', autocomplete: 'off', placeholder: '0000 0000', maxlength: 11, class: 'big mono', 'aria-label': T('OTP trên máy mới') });
+    const t = h('span', { class: 'small muted' }), btn = h('button', { class: 'btn' }, 'Cho phép');
+    otp.addEventListener('input', () => { const d = otp.value.replace(/\D/g, '').slice(0, 8); otp.value = d.length > 4 ? d.slice(0, 4) + ' ' + d.slice(4) : d; });
+    otp.addEventListener('keydown', e => { if (e.key === 'Enter') btn.click(); });
+    btn.onclick = () => {
+      if (otp.value.replace(/\D/g, '').length !== 8) return toast('OTP gồm 8 số', true);
+      busyNow = true;
+      busy(btn, api('server.join_approve', { sid: x.sid, otp: otp.value }).then(show).catch(() => {}).finally(() => { busyNow = false; tick(); }));
+    };
+    const el = h('div', { class: 'card', style: 'display:grid;gap:8px;margin:0' },
+      h('div', {}, h('b', { style: 'overflow-wrap:anywhere' }, x.name || '?'), ' ', h('span', { class: 'small muted' }, x.via === 'Internet' ? T('qua Internet') : x.via)),
+      field('OTP trên máy mới', otp), h('div', { class: 'row between' }, t, btn));
+    return { el, t };
+  };
+  function show(s) {
+    if (srv && s.server_name !== srv && isOpen && !s.open) s.last = '! ' + T('App vừa chuyển sang máy chủ khác nên việc thêm máy đã dừng. Hãy mở lại.');
+    if (!s.open || !isOpen) srv = s.server_name;
+    isOpen = s.open;
+    closed.style.display = s.open || s.sending ? 'none' : 'grid'; opened.style.display = s.open ? 'grid' : 'none';
+    const bad = (s.last || '').startsWith('!');
+    note.textContent = s.sending ? T('OTP đúng. Còn 1 bước: nhập mã xác nhận này trên máy mới.') : T((s.last || '').replace(/^!\s*/, ''));
+    conf.replaceChildren(...(s.confirm || []).map(x => h('div', { class: 'card', style: 'display:grid;gap:8px;margin:0' },
+      h('b', { style: 'overflow-wrap:anywhere' }, x.name || '?'), h('div', { class: 'small muted' }, T('Mã xác nhận')),
+      h('div', { class: 'big mono', style: 'font-size:2rem' }, x.code),
+      h('div', { class: 'small muted' }, T(`Còn ${Math.floor(x.left_s / 60)} phút ${x.left_s % 60} giây`)),
+      h('div', { class: 'small', style: 'color:var(--bad)' }, T('Chỉ tự nhập mã này trên đúng máy mới. Không đọc hoặc gửi mã cho người khác.')))));
+    note.style.color = bad ? 'var(--bad)' : 'var(--good, inherit)'; note.hidden = !note.textContent;
+    left.textContent = `${Math.floor(s.left_s / 60)}:${pad(s.left_s % 60)}`;
+    how.textContent = T(s.net ? `Trên máy mới: chạy phần xin khóa và nhập mã hệ thống ${s.spa} (hoặc bấm Enter nếu cùng mạng nội bộ).` : 'Trên máy mới (cùng mạng nội bộ): chạy phần xin khóa rồi bấm Enter. OTP sẽ hiện trên máy đó.');
+    const now = new Set(s.list.map(x => x.sid));
+    for (const [k, r] of rows) if (!now.has(k)) { r.el.remove(); rows.delete(k); }
+    for (const x of s.list) {
+      if (!rows.has(x.sid)) { const r = row(x); rows.set(x.sid, r); list.append(r.el); }
+      rows.get(x.sid).t.textContent = T(`OTP còn ${Math.max(0, x.left_s)} giây`);
+    }
+    empty.hidden = !!s.list.length;
+    hist.replaceChildren(...(s.log || []).slice(-5).reverse().map(x => h('div', {}, `${dmy(x.at)} · ${x.by} → ${x.name} (${x.via})`)));
+    if (hist.childNodes.length) hist.prepend(h('div', {}, h('b', {}, T('Đã cấp khóa gần đây'))));
+  }
+  const tick = () => { if (!busyNow && box.isConnected) return Conn.request('server.join_state', {}).then(s => { if (!busyNow) show(s); }).catch(() => {}); };
+  openBtn.onclick = () => {
+    const p = pw.value; pw.value = '';
+    busy(openBtn, api('server.join_open', { password: p, net: net.checked }).then(s => { isOpen = false; show(s); }).catch(() => {}));
+  };
+  pw.addEventListener('keydown', e => { if (e.key === 'Enter') openBtn.click(); });
+  tick();
+  const tm = setInterval(() => {
+    if (!box.isConnected) { clearInterval(tm); if (isOpen) Conn.request('server.join_close', {}).catch(() => {}); return; }
+    tick();
+  }, 2000);
+}
+// Bật 1 máy chủ đang tắt (Wake-on-LAN): máy chủ đang kết nối + các máy chủ khác gửi gói đánh thức, rồi chờ tới khi thấy
+// máy đó sống lại (tối đa 4 phút). Gói đánh thức không có trả lời nên chỉ biết kết quả khi máy chủ kia chạy.
+function wakeBtn(p) {
+  const name = p.name || p.id.slice(0, 8), st = h('div', { class: 'small' });
+  const btn = h('button', { class: 'btn ghost small' }, '⏻ Bật máy');
+  btn.onclick = async () => {
+    if (!window.confirm(T(`Gửi lệnh bật máy "${name}"?`))) return;
+    btn.disabled = true;
+    try {
+      const r = await api('server.wake', { server_id: p.id });
+      const t0 = Date.now();
+      let up = false;
+      while (!up && Date.now() - t0 < 240000 && st.isConnected) {
+        st.textContent = T(r.nets > 0 ? `Đã gửi lệnh. Đang chờ máy chạy… ${Math.round((Date.now() - t0) / 1000)} giây (máy bật thường mất 1–3 phút)`
+          : `Máy chủ đang kết nối không gửi được, đã nhờ máy chủ khác gửi. Đang chờ… ${Math.round((Date.now() - t0) / 1000)} giây`);
+        await new Promise(res => setTimeout(res, 5000));
+        const s = await api('sync.status', {}, true).catch(() => null);      // đang đổi máy chủ / mất mạng: thử lại
+        up = !!s && (s.server_id === p.id || s.peers.some(x => x.id === p.id && x.alive));
+      }
+      if (!st.isConnected) return;
+      st.textContent = T(up ? '🟢 Máy chủ đã chạy' : 'Chưa thấy máy chủ chạy sau 4 phút. Kiểm tra: máy có điện và cắm dây mạng cùng mạng với máy chủ đang chạy, đã bật Wake-on-LAN (BIOS + Windows), và máy chủ được đặt tự chạy.');
+      if (up) toast(`${name} đã chạy`);
+    } catch (e) { st.textContent = e.message; }
+    finally { btn.disabled = false; }
+  };
+  return h('div', { style: 'display:grid;gap:4px;justify-items:start;margin:4px 0 8px' }, btn, st);
 }
 // Giao diện hiển thị: [tên tiếng Việt, tên tiếng Anh, màu thanh trạng thái]
 const THEMES = {
@@ -2199,9 +2432,14 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
     setInterval(() => reg.update().catch(() => {}), 30 * 60000);
   }).catch(() => {});
-  // bản mới vừa cài xong -> mời tải lại (không tự tải lại để không mất chữ đang gõ)
+  // bản mới vừa cài xong -> tự tải lại khi an toàn (không có bảng đang mở, không đang gõ dở); chưa an toàn thì
+  // hiện nút "Tải lại" và cứ 5 giây xem lại
+  const safe = () => !document.querySelector('.scrim') &&
+    !(document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || document.getElementById('upd')) return;
+    if (safe()) return location.reload();
+    const t = setInterval(() => { if (safe()) { clearInterval(t); location.reload(); } }, 5000);
     const b = h('div', { id: 'upd', style: 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:99;' +
       'background:var(--brand,#0b5cad);color:#fff;padding:10px 16px;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.25);display:flex;gap:12px;align-items:center;font-size:14px' },
       'Đã có bản mới của app', h('button', { class: 'btn small', style: 'background:#fff;color:#000;padding:6px 12px', onclick: () => location.reload() }, 'Tải lại'));

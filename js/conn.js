@@ -7,7 +7,7 @@
  *   p.<phiên>   xin ghép máy (khóa từ mã ghép)          q.<phiên>   máy chủ trả lời ghép máy
  *
  * Dùng:
- *   Conn.pair("K7PM2Q-X9RT4H", "iPhone Lan")  -> ghép máy (1 lần)
+ *   Conn.pair("K7PM2Q-XXXXX-XXXXX-XXXXX-XXXXX", "iPhone Lan")  -> ghép máy (1 lần)
  *   Conn.start()                              -> kết nối
  *   await Conn.request("customers.list", {q}) -> gọi API
  *   Conn.on("welcome" | "event" | "state" | "log", fn)
@@ -34,6 +34,8 @@ const qs = new URLSearchParams(location.search);
 const ONLY = (qs.get('kenh') || '').split(',').filter(Boolean);           // thử: ?kenh=ntfy
 const NO_LAN = qs.get('noibo') === '0';                                     // thử: ?noibo=0
 const V4ONLY = qs.has('v4');                                                // thử: P2P chỉ IPv4
+const NO_VPN = qs.get('vpn') === '0';                                       // thử: ?vpn=0 (không đi Tailscale)
+const NO_P2P = qs.get('p2p') === '0';                                       // thử: ?p2p=0 (chỉ đi qua kênh Internet)
 const LIST = ONLY.length ? ALL_CHANNELS.filter(c => ONLY.includes(c.name)) : ALL_CHANNELS;
 const LAN_HTTP = 8180, LAN_HTTPS = 8543, LAN_WAIT = 1500, DEAD_MS = 7000, PROBE_MS = 10000;
 const NTFY_PROBE_MS = 300000, NTFY_PING_MS = 20000, NTFY_DEAD_MS = 50000, P2P_TIMEOUT = 20000;
@@ -114,16 +116,22 @@ async function prepare(spa) { hex = (await sha256hex('lf-topic:' + spa)).slice(0
 let brokers = [], active = null, seq = 0, sent = {}, seen = new Set(), seenQ = [];
 let running = false, tick = null, internetStarted = false, internetTimer = null, killed = null, lastPath = null;
 let tStart = 0, firstWelcome = 0, switches = 0, reqId = 0;
+const RID = rhex(8);         // mã yêu cầu không trùng giữa các lần mở app (trả lời cũ bị gửi lại không khớp nhầm yêu cầu mới)
 const pending = new Map();
+const parts = new Map();      // gói trả lời lớn đang ghép: pid -> {n, got, s[], at}
 const p2p = { pc: null, dc: null, state: 'off', sid: '', lastPong: 0, lastPing: 0, rtts: [], retryAt: 0, delay: 5000, timer: null, pair: '', note: 'chưa cần', tries: 0, opened: 0 };
-const lan = { ws: null, host: '', up: false, welcomed: false, rtts: [], lastPong: 0, lastPing: 0, helloAt: 0, state: 'chưa tìm', probing: false, scanning: false, lastProbe: 0, lastScan: 0, cut: false };
+const lan = { vpn: false, lastVpn: 0, ws: null, host: '', up: false, welcomed: false, rtts: [], lastPong: 0, lastPing: 0, helloAt: 0, state: 'chưa tìm', probing: false, scanning: false, lastProbe: 0, lastScan: 0, cut: false };
 
 const lanOk = () => lan.up && lan.welcomed && lan.ws && lan.ws.readyState === 1;
 const p2pOpen = () => p2p.state === 'open' && p2p.dc && p2p.dc.readyState === 'open';
-function path() { return lanOk() ? 'lan' : p2pOpen() ? 'p2p' : (active && active.welcomed) ? 'channel' : null; }
+// P2P chi dung cho yeu cau SAU KHI da tra loi it nhat 1 ping (kenh mo nhung khong chuyen tin duoc -> khong lam mat yeu cau)
+const p2pReady = () => p2pOpen() && p2p.ok;
+// Thu tu duong: noi bo -> P2P -> Tailscale (lan.vpn: WebSocket toi dia chi 100.x cua may chu) -> kenh Internet cong cong
+const lanReal = () => lanOk() && !lan.vpn, vpnOk = () => lanOk() && lan.vpn;
+function path() { return lanReal() ? 'lan' : p2pReady() ? 'p2p' : vpnOk() ? 'vpn' : (active && active.welcomed) ? 'channel' : null; }
 function changed() {
   const p = path();
-  if (p !== lastPath) { if (lastPath && p) switches++; lastPath = p; log(`Đường dùng: ${p === 'lan' ? 'nội bộ ' + lan.host : p === 'p2p' ? 'P2P' : p ? 'kênh ' + active.name : '(chưa có)'}`); }
+  if (p !== lastPath) { if (lastPath && p) switches++; lastPath = p; log(`Đường dùng: ${p === 'lan' ? 'nội bộ ' + lan.host : p === 'p2p' ? 'P2P' : p === 'vpn' ? 'Tailscale ' + lan.host : p ? 'kênh ' + active.name : '(chưa có)'}`); }
   emit('state', diag());
 }
 
@@ -132,7 +140,15 @@ async function envFor(obj) { obj.t = Date.now(); return seal('d', ident.dev, dev
 async function sendLAN(obj) { if (!lan.ws || lan.ws.readyState !== 1) return false; lan.ws.send(await envFor(obj)); return true; }
 function sendP2P(obj) { if (!p2pOpen()) return false; obj.t = Date.now(); try { p2p.dc.send(JSON.stringify(obj)); return true; } catch { return false; } }
 async function sendVia(b, obj, qos = 1) { if (!b || !b.client || !b.up) return false; b.client.publish(await envFor(obj), qos); return true; }
-async function send(obj) { return (lanOk() && await sendLAN(obj)) || sendP2P(obj) || sendVia(active, obj); }
+// Yêu cầu gắn với phiên (ep) của máy chủ nhận nó: máy chủ khác / đã khởi động lại sẽ từ chối, không làm lần hai.
+const bind = (obj, o) => { if (obj.type === 'api') { if (o && o.ep) obj.ep = o.ep; else delete obj.ep; } return obj; };
+async function send(obj) {   // tra ve duong da gui: 'lan' | 'p2p' | 'ch' | false
+  if (lanReal() && await sendLAN(bind(obj, lan))) return 'lan';
+  if (p2pReady() && sendP2P(bind(obj, p2p))) return 'p2p';
+  if (vpnOk() && await sendLAN(bind(obj, lan))) return 'vpn';
+  return (await sendVia(active, bind(obj, active))) ? 'ch' : false;
+}
+const pathOf = via => via === 'p2p' ? p2p : via === 'lan' ? lan : via;
 
 // ---------- nhận ----------
 async function onEnv(raw, via) {
@@ -140,7 +156,10 @@ async function onEnv(raw, via) {
   if (!e) return;
   if (e.kind === 'q' && pairing && e.id === pairing.pid) {
     const m = await openEnv(e, pairing.key);
-    if (m && m.type === 'paired') finishPair(m);
+    if (m && m.type === 'paired2' && pairing && pairing.kp) {
+      const p = pairing, r = await openPaired(p, m);
+      if (r && r.type === 'paired' && pairing === p) finishPair(r);
+    }
     return;
   }
   if (e.kind !== 's' || !ident || e.id !== ident.dev) return;    // tin của máy khác: bỏ ngay, khỏi giải mã
@@ -152,21 +171,40 @@ function onMsg(m, via) {
   if (m.type === 'pong') {
     const p = sent[m.seq]; if (!p || p.via !== via) return;
     delete sent[m.seq];
-    const o = via === 'p2p' ? p2p : via === 'lan' ? lan : via;
+    const o = pathOf(via);
+    o.ep = m.ep || '';
     o.rtts.push(Math.round(performance.now() - p.t)); if (o.rtts.length > 20) o.rtts.shift();
     o.lastPong = performance.now();
+    if (via === 'p2p' && !p2p.ok) { p2p.ok = true; p2p.delay = 5000; log('P2P đã trả lời ping - dùng P2P'); changed(); }
     emit('state', diag());
     return;
   }
   if (m.mid) { if (seen.has(m.mid)) return; seen.add(m.mid); seenQ.push(m.mid); if (seenQ.length > 500) seen.delete(seenQ.shift()); }
+  // Trả lời lớn qua Internet / P2P được máy chủ chia thành nhiều gói "part" (kênh công cộng giới hạn kích thước) -> ghép lại
+  if (m.type === 'part') {
+    const now = Date.now();
+    for (const [k, v] of parts) if (now - v.at > 60000) parts.delete(k);
+    const a = parts.get(m.pid) || { n: m.n, got: 0, s: [], at: now };
+    if (a.s[m.i] == null) { a.s[m.i] = m.s; a.got++; }
+    parts.set(m.pid, a);
+    if (a.got >= a.n) {
+      parts.delete(m.pid);
+      let full; try { full = JSON.parse(a.s.join('')); } catch { return; }
+      onMsg(full, via);
+    }
+    return;
+  }
   if (m.type === 'welcome') {
+    pathOf(via).ep = m.ep || '';
     if (Array.isArray(m.lan) && m.lan.length) { ident.lan = m.lan; }
+    if (Array.isArray(m.vpn)) ident.vpn = m.vpn.filter(a => /^100\./.test(a));
+    if (m.lanHttp) ident.http = m.lanHttp; if (m.lanHttps) ident.https = m.lanHttps;
     ident.spa_name = m.spa_name; ident.server_id = m.server_id; store.set('lf-id', ident);
     if (!firstWelcome) firstWelcome = Math.round(performance.now() - tStart);
     if (via === 'lan') {
       lan.welcomed = true; lan.lastPong = performance.now();
       lan.state = `${lan.host} · chào sau ${Math.round(performance.now() - lan.helloAt)} ms`;
-      if (p2p.state === 'open' || p2p.state === 'trying') failP2P('đã có mạng nội bộ', false);
+      if (!lan.vpn && (p2p.state === 'open' || p2p.state === 'trying')) failP2P('đã có mạng nội bộ', false);
       if (!internetStarted) { clearTimeout(internetTimer); internetTimer = setTimeout(() => ensureInternet('dự phòng'), 5000); }
     } else if (via !== 'p2p') {
       via.welcomed = true; via.lastPong = performance.now();
@@ -183,19 +221,30 @@ function onMsg(m, via) {
   } else if (m.type === 'api_res') {
     const p = pending.get(m.id);
     if (!p) return;
+    if (m.code === 'ep') {            // máy chủ chưa làm: phiên đã đổi. Chỉ tự gửi lại thao tác chỉ đọc (1 lần)
+      pathOf(via).ep = m.ep;
+      if (m.safe && !p.again) { p.again = true; send(p.msg).then(v => { if (v) p.via = v; }); return; }
+    }
     pending.delete(m.id); clearTimeout(p.timer);
     if (m.ok) p.resolve(m.data); else p.reject(new Error(m.error || 'Lỗi'));
   } else if (m.type === 'event') emit('event', m.topic);
 }
 
 // ---------- API ----------
+// chỉ dùng để chọn câu báo lỗi; máy chủ mới quyết định thao tác nào được làm lại (api_safe)
+const READ_OP = /\.(list|get|me|history|pkg_count|form_info|shot|usage|pending|summary|status|join_state|info|ca|profile|appointments|all|lookup|moves|put)$/;
 function request(op, args = {}, timeoutMs = 15000) {
   return new Promise(async (resolve, reject) => {
     if (!path()) return reject(new Error('Chưa kết nối được máy chủ'));
-    const id = ++reqId;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Máy chủ không trả lời, thử lại')); }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
-    if (!(await send({ type: 'api', id, op, args }))) { pending.delete(id); clearTimeout(timer); reject(new Error('Mất kết nối, thử lại')); }
+    const id = `${RID}-${++reqId}`;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(READ_OP.test(op) ? 'Máy chủ không trả lời, thử lại' : 'Máy chủ chưa trả lời. Hãy kiểm tra thao tác đã được lưu chưa trước khi làm lại.')); }, timeoutMs);
+    const msg = { type: 'api', id, op, args };
+    const p = { resolve, reject, timer, msg, via: null };
+    pending.set(id, p);
+    p.via = await send(msg);
+    // P2P đứt đúng lúc đang gửi (failP2P chưa kịp biết yêu cầu này): gửi lại, cùng id + ep nên máy chủ không làm lần hai
+    if (p.via === 'p2p' && !p2pOpen() && msg.ep && pending.has(id) && await sendVia(active, msg)) p.via = 'ch';
+    if (!p.via) { pending.delete(id); clearTimeout(timer); reject(new Error('Mất kết nối, thử lại')); }
   });
 }
 
@@ -218,10 +267,11 @@ function tryWS(url, ms) {
     ws.onopen = () => fin(ws); ws.onerror = () => fin(null); ws.onclose = () => fin(null);
   });
 }
-function adoptLAN(ws, host) {
-  if (lanOk() || lan.cut) { try { ws.close(); } catch {} return; }
-  if (lan.ws && lan.ws !== ws) { try { lan.ws.close(); } catch {} }
-  lan.ws = ws; lan.host = host; lan.up = true; lan.welcomed = false; lan.state = `đã nối ${host}, chờ chào`;
+function adoptLAN(ws, host, isVpn) {
+  // dang di Tailscale ma tim thay mang noi bo that -> chuyen sang noi bo; nguoc lai thi giu
+  if ((lanOk() && !(lan.vpn && !isVpn)) || lan.cut) { try { ws.close(); } catch {} return; }
+  if (lan.ws && lan.ws !== ws) { const o = lan.ws; lan.ws = null; try { o.close(); } catch {} }
+  lan.ws = ws; lan.ep = ''; lan.host = host; lan.vpn = !!isVpn; lan.up = true; lan.welcomed = false; lan.state = `đã nối ${isVpn ? 'Tailscale ' : ''}${host}, chờ chào`;
   ws.onmessage = e => onEnv(e.data, 'lan');
   ws.onclose = () => {
     if (lan.ws !== ws) return;
@@ -236,7 +286,7 @@ function adoptLAN(ws, host) {
   changed();
 }
 async function probeKnown() {
-  if (lan.probing || lanOk() || lan.cut) return false;
+  if (lan.probing || lanReal() || lan.cut) return false;
   const addrs = lanAddrs();
   if (!addrs.length) return false;
   lan.probing = true; lan.lastProbe = performance.now();
@@ -254,7 +304,7 @@ async function probeKnown() {
   return false;
 }
 async function scanSubnets() {
-  if (HTTP_PAGE || NO_LAN || lan.scanning || lanOk() || lan.cut) return;
+  if (HTTP_PAGE || NO_LAN || lan.scanning || lanReal() || lan.cut) return;
   const known = lanAddrs();
   const nets = [...new Set([...known.map(a => a.split('.').slice(0, 3).join('.')), '192.168.1', '192.168.0'])];
   lan.scanning = true; lan.lastScan = performance.now();
@@ -269,6 +319,23 @@ async function scanSubnets() {
   }
   lan.scanning = false;
   if (!lan.up) lan.state = 'không thấy máy chủ nội bộ';
+}
+// Tailscale: chi thu khi o xa (khong co noi bo) VA P2P khong duc lo duoc. Can VPN Tailscale bat tren ca may chu va dien thoai.
+const vpnAddrs = () => NO_VPN ? [] : ((ident && ident.vpn) || []);
+const vpnUrl = ip => HTTP_PAGE ? `ws://${ip}:${(ident && ident.http) || LAN_HTTP}/ws` : `wss://${ip}:${(ident && ident.https) || LAN_HTTPS}/ws`;
+async function probeVpn() {
+  const addrs = vpnAddrs();
+  if (!addrs.length || lan.probing || lanOk() || lan.cut) return;
+  lan.probing = true; lan.lastVpn = performance.now();
+  const found = await new Promise(res => {
+    let left = addrs.length, won = false;
+    for (const ip of addrs) tryWS(vpnUrl(ip), 6000).then(ws => {
+      if (ws && !won) { won = true; res({ ws, ip }); } else if (ws) ws.close();
+      if (--left === 0 && !won) res(null);
+    });
+  });
+  lan.probing = false;
+  if (found) { log(`Tailscale: nối được máy chủ ở ${found.ip}`); adoptLAN(found.ws, found.ip, true); }
 }
 function netChanged(why) {
   if (!running || lanOk() || lan.cut || lan.probing) return;
@@ -354,9 +421,15 @@ function ensureInternet(why) {
 }
 
 // ---------- P2P ----------
+// Dia chi VPN Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48): qua 5G kenh P2P mo duoc nhung khong chuyen tin -> luon bo
+const VPN_ADDR = a => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a) || /^fd7a:115c:a1e0:/i.test(a);
 function onlyV4(sdp) {
-  if (!V4ONLY) return sdp;
-  return sdp.split(/\r?\n/).filter(l => { if (!l.startsWith('a=candidate:')) return true; const a = l.split(' ')[4] || ''; return !a.includes(':') && !a.endsWith('.local') && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a); }).join('\r\n');
+  return sdp.split(/\r?\n/).filter(l => {
+    if (!l.startsWith('a=candidate:')) return true;
+    const a = l.split(' ')[4] || '';
+    if (VPN_ADDR(a)) return false;
+    return !V4ONLY || (!a.includes(':') && !a.endsWith('.local'));
+  }).join('\r\n');
 }
 function waitGathering(pc, ms) {
   return new Promise(res => { if (pc.iceGatheringState === 'complete') return res(); const t = setTimeout(res, ms); pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } }); });
@@ -373,7 +446,8 @@ async function startP2P() {
   dc.onopen = () => {
     if (p2p.pc !== pc) return;
     clearTimeout(p2p.timer);
-    p2p.state = 'open'; p2p.lastPong = performance.now(); p2p.delay = 5000; p2p.opened = Math.round(performance.now() - t0);
+    p2p.state = 'open'; p2p.ok = false; p2p.ep = ''; p2p.lastPong = performance.now(); p2p.opened = Math.round(performance.now() - t0);
+    p2p.lastPing = 0;   // ping ngay de xac nhan kenh chuyen tin duoc
     p2p.note = p2p.pair || 'đã mở';
     log(`P2P mở sau ${p2p.opened} ms`); changed();
   };
@@ -395,7 +469,12 @@ async function onAnswer(m) {
 }
 function closePC() { clearTimeout(p2p.timer); const pc = p2p.pc; p2p.pc = null; p2p.dc = null; if (pc) { try { pc.close(); } catch {} } }
 function failP2P(why, retry = true) {
-  const wasOpen = p2p.state === 'open';
+  const wasOpen = p2p.state === 'open' && p2p.ok;   // mo ma chua tra loi ping nao = coi nhu that bai (lui thoi gian thu lai)
+  if (p2p.ok) p2p.delay = 5000;
+  p2p.ok = false;
+  // yeu cau dang cho tra loi qua P2P -> gui lai qua kenh Internet, GIU NGUYEN id va ep: may chu da lam roi thi chi
+  // tra lai ket qua. Khong co ep (may chu cu, khong chong trung): khong gui lai, tranh lam 2 lan.
+  for (const [, q] of pending) if (q.via === 'p2p' && q.msg && q.msg.ep) sendVia(active, q.msg).then(okv => { if (okv) q.via = 'ch'; });
   closePC();
   p2p.state = retry ? 'failed' : 'off';
   if (!wasOpen) p2p.delay = Math.min(p2p.delay * 2, 120000);
@@ -420,7 +499,8 @@ function loop() {
   if (lanOk()) {
     if (now - lan.lastPing >= 2000) { lan.lastPing = now; ping('lan'); }
     if (now - lan.lastPong > DEAD_MS) { log('Nội bộ: máy chủ không trả lời'); try { lan.ws.close(); } catch {} }
-  } else if (!lan.cut && !lan.up) {
+  }
+  if (!lan.cut && (!lan.up || lan.vpn) && !lanReal()) {
     if (now - lan.lastProbe > 6000) probeKnown();
     if (!HTTP_PAGE && !lan.probing && now - lan.lastScan > 180000 && now - tStart > 4000) scanSubnets();
   }
@@ -429,7 +509,7 @@ function loop() {
     if (now - p2p.lastPong > DEAD_MS) failP2P(`${Math.round((now - p2p.lastPong) / 1000)} giây không trả lời`);
   }
   if (active && active.up) {
-    const main = !lanOk() && !p2pOpen(), c = cfg(active);
+    const main = !lanOk() && !p2pReady(), c = cfg(active);
     if (now - active.lastPing >= (main ? c.mainPing : c.bakPing)) { active.lastPing = now; ping(active); }
     if (active.lastPong && now - active.lastPong > (main ? c.mainDead : c.bakDead)) { active.welcomed = false; active.state = 'không trả lời'; failover('kênh không trả lời'); }
     const better = active && pickBest(active);
@@ -440,37 +520,71 @@ function loop() {
     b.lastProbe = now;
     if (!b.welcomed || b.ntfy) { b.helloAt = now; sendVia(b, { type: 'hello' }); } else ping(b);
   }
-  if (!lanOk() && active && active.welcomed && (p2p.state === 'off' || p2p.state === 'failed') && now >= p2p.retryAt) startP2P();
+  // o xa, P2P khong duc lo duoc -> thu Tailscale (moi 20 giay)
+  if (!lanOk() && !lan.up && !lan.probing && !p2pReady() && (NO_P2P || p2p.state === 'failed') && now - lan.lastVpn > 20000 && vpnAddrs().length) probeVpn();
+  if (!NO_P2P && !lanReal() && active && active.welcomed && (p2p.state === 'off' || p2p.state === 'failed') && now >= p2p.retryAt) startP2P();
   emit('state', diag());
 }
 
 // ---------- ghép máy ----------
-async function pair(code, name) {
+// opts.wait: chờ tối đa bao lâu (mặc định 45 s). opts.resend: gửi lại yêu cầu mỗi 4 s — dùng khi khách
+// đưa mã QR cho lễ tân quét: mã chỉ có hiệu lực SAU khi lễ tân quét, yêu cầu gửi trước đó máy chủ chưa nhận ra.
+async function pair(code, name, opts = {}) {
   const c = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (c.length !== 12) throw new Error('Mã ghép máy gồm 12 ký tự, dạng XXXXXX-XXXXXX');
+  if (c.length !== 26) throw new Error(c.length === 12 ? 'Mã kiểu cũ (12 ký tự) không còn dùng được. Hãy tạo mã mới.' : 'Mã ghép máy gồm 26 ký tự. Nên quét mã QR.');
+  if (!SUBTLE) throw new Error('Để ghép máy an toàn, hãy mở app bằng địa chỉ https://');
   const spa = c.slice(0, 6), secret = c.slice(6);
+  cancelPair();
   stop();
   await prepare(spa);
   log('Đang tạo khóa ghép máy…');
-  const key = await importKey(await pbkdf2(secret, 'lf-pair:' + spa, 100000));
+  const raw = await pbkdf2(secret, 'lf-pair:' + spa, 100000), key = await importKey(raw);
+  // khóa tạm: sau này có lộ mã thì cũng không mở được gói ghép đã bị lưu lại
+  const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const pk = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
   const pid = rhex(6);
-  const env = await seal('p', pid, key, { type: 'pair', name: name || 'Thiết bị', t: Date.now() });
+  const env = await seal('p', pid, key, { type: 'pair', v: 2, name: name || 'Thiết bị', pk: btoa(u8bin(pk)), t: Date.now() });
   return new Promise((resolve, reject) => {
-    pairing = { pid, key, env, resolve, reject, spa };
-    pairing.timer = setTimeout(() => { pairing = null; stop(); reject(new Error('Không có trả lời: mã sai, đã hết hạn, hoặc máy chủ chưa chạy')); }, 45000);
+    pairing = { pid, key, raw, kp, pk, env, resolve, reject, spa };
+    pairing.timer = setTimeout(() => { cancelPair(); reject(new Error('Không có trả lời: mã sai, đã hết hạn, hoặc máy chủ chưa chạy')); }, opts.wait || 45000);
+    // gửi lại qua MỘT đường mỗi lần (nội bộ nếu có, không thì lần lượt từng kênh) -> máy chủ không bị dội tin
+    let turn = 0;
+    if (opts.resend) pairing.again = setInterval(() => {
+      if (!pairing) return;
+      if (lan.ws && lan.ws.readyState === 1) { try { lan.ws.send(pairing.env); } catch {} return; }
+      const up = brokers.filter(b => b.up && b.client);
+      if (up.length) try { up[turn++ % up.length].client.publish(pairing.env, 1); } catch {}
+    }, 4000);
     running = true; tStart = performance.now();
     if (PAGE_ON_PC && !NO_LAN) probeKnown();     // trang mở từ chính PC: ghép qua nội bộ, không cần Internet
     ensureInternet('ghép máy');
   });
 }
+async function openPaired(p, m) {          // phong bì trong: khóa = SHA-256("lf-ghep-2" | khóa mã | ECDH | khóa tạm máy này | khóa tạm máy chủ)
+  try {
+    const srv = binu8(atob(m.pk));
+    const pub = await crypto.subtle.importKey('raw', srv, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const z = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, p.kp.privateKey, 256));
+    const all = [enc.encode('lf-ghep-2'), p.raw, z, p.pk, srv], buf = new Uint8Array(all.reduce((n, x) => n + x.length, 0));
+    let o = 0;
+    for (const x of all) { buf.set(x, o); o += x.length; }
+    const e = parseEnv(m.box);
+    return e && e.kind === 'q' && e.id === p.pid ? await openEnv(e, await importKey(new Uint8Array(await crypto.subtle.digest('SHA-256', buf)))) : null;
+  } catch { return null; }
+}
 async function finishPair(m) {
   const p = pairing; if (!p) return;
-  clearTimeout(p.timer); pairing = null;
+  clearTimeout(p.timer); clearInterval(p.again); pairing = null;
   ident = { spa: p.spa, dev: m.dev_id, key: m.dev_key, server_id: m.server_id, spa_name: m.spa_name, lan: m.lan || [], purpose: m.purpose };
   store.set('lf-id', ident);
   log(`Đã ghép máy: ${m.dev_id}`);
   stop();
   p.resolve(ident);
+}
+
+function cancelPair() {
+  const p = pairing; if (!p) return;
+  clearTimeout(p.timer); clearInterval(p.again); pairing = null; stop();
 }
 
 // ---------- bắt đầu / dừng ----------
@@ -505,9 +619,9 @@ function diag() {
   const p = path();
   return {
     path: p, switches, firstWelcome,
-    pathName: p === 'lan' ? 'Mạng nội bộ' : p === 'p2p' ? 'P2P trực tiếp' : p ? `Kênh ${active.name}` : 'Chưa kết nối',
+    pathName: p === 'lan' ? 'Mạng nội bộ' : p === 'p2p' ? 'P2P trực tiếp' : p === 'vpn' ? 'Tailscale (VPN)' : p ? `Kênh ${active.name}` : 'Chưa kết nối',
     rtt: p === 'lan' ? median(lan.rtts) : p === 'p2p' ? median(p2p.rtts) : p ? median(active.rtts) : null,
-    detail: p === 'lan' ? `thẳng tới PC ${lan.host}, không qua Internet` : p === 'p2p' ? p2p.pair : p ? 'qua máy chuyển tiếp công cộng, đã mã hóa' : '',
+    detail: p === 'lan' ? `thẳng tới PC ${lan.host}, không qua Internet` : p === 'vpn' ? `qua VPN Tailscale tới ${lan.host} (P2P không đục lỗ được)` : p === 'p2p' ? p2p.pair : p ? 'qua máy chuyển tiếp công cộng, đã mã hóa' : '',
     lan: { state: lan.cut ? 'đã cắt thử' : lan.state, ok: lanOk(), busy: lan.up || lan.probing || lan.scanning, rtt: median(lan.rtts) },
     p2p: { state: p2p.state, note: p2p.note, rtt: median(p2p.rtts) },
     channels: brokers.map(b => ({ name: b.name, kind: b.ntfy ? 'ntfy' : b.nostr ? 'Nostr' : 'MQTT', up: b.up, welcomed: b.welcomed, failed: b.failed, active: b === active, state: b.state, rtt: median(b.rtts) })),
@@ -527,7 +641,7 @@ window.addEventListener('online', () => netChanged('có mạng trở lại'));
 window.addEventListener('offline', () => netChanged('mất mạng'));
 
 return {
-  on, pair, start, stop, forget, request, diag,
+  on, pair, cancelPair, start, stop, forget, request, diag,
   identity: () => ident, hasIdentity: () => !!ident,
   addLan(ip) { if (!isPrivate(ip)) return false; const m = store.get('lf-lan-manual', []); if (!m.includes(ip)) m.unshift(ip); store.set('lf-lan-manual', m.slice(0, 4)); lan.lastProbe = 0; return true; },
   findLan() { lan.lastProbe = 0; probeKnown().then(f => { if (!f) scanSubnets(); }); },
