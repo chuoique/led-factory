@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.29';
+const APP_VERSION = 'LED Factory 0.30';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -533,8 +533,28 @@ function r712SyncLine(c) {
   el.style.color = `var(--${y.master || y.locked ? 'ok' : 'bad'})`;
   return el;
 }
+// Đọc / ghi card: qua Trợ giúp trên máy đang mở app, hoặc qua một máy chủ có card cắm dây mạng (Pi: thẳng cổng mạng;
+// PC chủ: Trợ giúp trên PC đó). Lựa chọn nhớ trên thiết bị này.
+let r712Src = (() => { try { return localStorage.getItem('lf-r712-src') || ''; } catch (e) { return ''; } })();
 function r712Card(canIssue, st, reload) {
-  const msg = h('p', { class: 'small muted' }, 'Cắm dây mạng từ máy này vào cổng VÀO của card đầu tiên, bật nguồn card, tắt LED MPlayer, rồi bấm Đọc mã chip.');
+  const HINT_HERE = 'Cắm dây mạng từ máy này vào cổng VÀO của card đầu tiên, bật nguồn card, tắt LED MPlayer, rồi bấm Đọc mã chip.';
+  const HINT_SRV = 'Card cắm dây mạng vào máy chủ đã chọn (Pi: cổng mạng dây của Pi) – điện thoại ở đâu cũng đọc / ghi được.';
+  const msg = h('p', { class: 'small muted' }, HINT_HERE);
+  const src = h('select', { 'aria-label': 'Đọc card qua' }, h('option', { value: '' }, T('Máy đang mở app (Trợ giúp LED Factory)')));
+  const hint = () => { msg.className = 'small muted'; msg.style.color = ''; msg.textContent = T(src.value ? HINT_SRV : HINT_HERE); };
+  src.addEventListener('change', () => { r712Src = src.value; try { localStorage.setItem('lf-r712-src', r712Src); } catch (e) {} found = []; draw(); hint(); });
+  api('r712.where', {}, true).then(list => {
+    (Array.isArray(list) ? list : []).forEach(m => src.append(h('option', { value: m.id, selected: m.id === r712Src }, T('Máy chủ') + ': ' + m.name)));
+    if (src.value !== r712Src) r712Src = src.value;
+    hint();
+  }).catch(() => {});
+  const scan = () => src.value ? Conn.request('r712.scan', { srv: src.value }, 60000) : helperCall('/r712', null, 20000);
+  const write = async (dna, key) => {
+    if (!src.value) return r712Write(dna, key);
+    const j = await Conn.request('r712.write', { srv: src.value, dna, id: key }, 100000);
+    if (!j || !j.ok) throw new Error((j && j.why) || T('Ghi mã thất bại'));
+    return j.card;
+  };
   const box = h('div', { class: 'list' });
   const say = (ok, text) => { msg.className = 'small'; msg.style.color = `var(--${ok ? 'ok' : 'bad'})`; msg.textContent = text; };
   let found = [];
@@ -543,7 +563,7 @@ function r712Card(canIssue, st, reload) {
     const key = (String(r.line).match(/[0-9A-Fa-f]{128}/) || [''])[0];
     if (!key) throw new Error(T('Máy chủ không trả mã'));
     rowMsg.style.color = 'var(--muted)'; rowMsg.textContent = T('Đang ghi, card kiểm mã vài giây…');
-    const cid = await r712Write(c.dna, key);
+    const cid = await write(c.dna, key);
     c.licensed = true;
     rowMsg.style.color = 'var(--ok)'; rowMsg.textContent = T('✓ Card số ') + cid + T(' đã kích hoạt');
     if (b) { b.textContent = T('✓ Đã kích hoạt'); b.disabled = true; }
@@ -561,7 +581,7 @@ function r712Card(canIssue, st, reload) {
       r712SyncLine(c));
   }) : []));
   const read = h('button', { class: 'btn' }, '📡 Đọc mã chip');
-  read.onclick = () => busy(read, helperCall('/r712', null, 20000).then(j => {
+  read.onclick = () => busy(read, scan().then(j => {
     if (!j.ok) { found = []; draw(); return say(false, j.why); }
     found = j.cards || [];
     draw();
@@ -582,6 +602,7 @@ function r712Card(canIssue, st, reload) {
   })());
   return h('div', { class: 'card' }, h('h2', {}, 'Card R712 (FPGA) – mã chip & kích hoạt'),
     canIssue && !st.ready && h('p', { class: 'small', style: 'color:var(--bad)' }, 'Máy chủ này chưa có khóa riêng: chỉ đọc được mã chip, chưa cấp được mã.'),
+    h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Đọc card qua')), h('div', { class: 'grow' }, src)),
     msg, h('div', { class: 'row' }, read, all), box);
 }
 
@@ -1795,6 +1816,10 @@ async function unknownCodeSheet(r) {
 }
 // Camera: đọc QR bằng jsQR (chạy trong trình duyệt, cần trang https)
 // ---------- Nhạc: điều khiển Winamp trên máy chủ (plugin gen_remote; máy chủ chuyển lệnh qua 127.0.0.1) ----------
+// Nhạc có thể phát ở nhiều máy chủ Windows (mỗi máy một Winamp): chọn máy, nhớ trên thiết bị này.
+// Máy chủ chuyển lệnh sang máy đã chọn (args.srv); chưa chọn thì máy chủ tự tìm máy có Winamp.
+let musicSrv = (() => { try { return localStorage.getItem('lf-music-srv') || ''; } catch (e) { return ''; } })();
+const mApi = (op, a, quiet) => api(op, Object.assign({}, a, musicSrv ? { srv: musicSrv } : {}), quiet);
 async function musicSheet() {
   let st = null, at = 0, dragSeek = false, volT = 0, lyr = [], lkey = -1, plist = [], lastLi = -2, timer = 0, timer2 = 0, lastErr = '';
   const fmt = ms => { if (!(ms >= 0)) return '0:00'; const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); };
@@ -1811,7 +1836,7 @@ async function musicSheet() {
   const svPct = h('span', { class: 'muted small mu-pct' }, '');
   let svT = 0, svMute = false;
   const bmute = h('button', { class: 'mu-b', title: 'Tắt/bật tiếng máy', 'aria-label': 'Tắt/bật tiếng máy',
-    onclick: () => { svT = performance.now(); api('music.sysvol', { mute: !svMute }, true).then(showSv).catch(() => {}); } }, '🔊');
+    onclick: () => { svT = performance.now(); mApi('music.sysvol', { mute: !svMute }, true).then(showSv).catch(() => {}); } }, '🔊');
   const svRow = h('div', { class: 'row mu-vol', hidden: true }, bmute, h('span', { class: 'small muted' }, T('Máy')), svol, svPct);
   const showSv = d => { if (!d) return; svMute = !!d.mute; bmute.textContent = svMute ? '🔇' : (d.v < 34 ? '🔈' : d.v < 67 ? '🔉' : '🔊');
     bmute.classList.toggle('on', svMute); if (performance.now() - svT > 1500) svol.value = d.v; svPct.textContent = (performance.now() - svT > 1500 ? d.v : svol.value) + '%'; };
@@ -1848,12 +1873,12 @@ async function musicSheet() {
         h('button', { type: 'button', class: 'mu-x', title: 'Xóa khỏi danh sách phát', 'aria-label': 'Xóa khỏi danh sách phát' }, '✕')); r.dataset.i = i; return r; }));
     markCur();
   };
-  const loadPl = () => api('music.playlist', {}, true).then(l => { plist = Array.isArray(l) ? l : []; renderPl(); }).catch(() => {});
-  const loadLyr = () => { lyr = []; showLyric(0); api('music.lyrics', {}, true).then(r => { lyr = parseLrc(r && r.text); lastLi = -2; showLyric(nowPos()); }).catch(() => {}); };
+  const loadPl = () => mApi('music.playlist', {}, true).then(l => { plist = Array.isArray(l) ? l : []; renderPl(); }).catch(() => {});
+  const loadLyr = () => { lyr = []; showLyric(0); mApi('music.lyrics', {}, true).then(r => { lyr = parseLrc(r && r.text); lastLi = -2; showLyric(nowPos()); }).catch(() => {}); };
   async function poll() {
     if (!document.body.contains(ul)) return stop();
     try {
-      const s = await api('music.status', {}, true); st = s; at = performance.now(); err.hidden = true; lastErr = '';
+      const s = await mApi('music.status', {}, true); st = s; at = performance.now(); err.hidden = true; lastErr = '';
       title.textContent = s.count ? s.title : T('(Danh sách phát trống)');
       sub.textContent = s.count ? `${T('Bài')} ${s.idx + 1} / ${s.count}${s.st === 3 ? ' · ' + T('Tạm dừng') : s.st === 0 ? ' · ' + T('Đã dừng') : ''}` : '';
       bplay.textContent = s.st === 1 ? '⏸' : '▶';
@@ -1875,43 +1900,61 @@ async function musicSheet() {
     showLyric(p);
   }
   function stop() { clearInterval(timer); clearInterval(timer2); }
-  function cmd(c) { api('music.cmd', { c }).then(() => setTimeout(poll, 250)).catch(() => {}); }
+  function cmd(c) { mApi('music.cmd', { c }).then(() => setTimeout(poll, 250)).catch(() => {}); }
   seek.addEventListener('input', () => { dragSeek = true; tick(); });
   seek.addEventListener('change', () => {
-    if (st && st.len > 0) { const ms = Math.round(seek.value / 1000 * st.len); api('music.seek', { ms }).then(() => { st.pos = ms; at = performance.now(); lastLi = -2; }).catch(() => {}); }
+    if (st && st.len > 0) { const ms = Math.round(seek.value / 1000 * st.len); mApi('music.seek', { ms }).then(() => { st.pos = ms; at = performance.now(); lastLi = -2; }).catch(() => {}); }
     dragSeek = false; setTimeout(poll, 300);
   });
   let vt = 0;
-  vol.addEventListener('input', () => { volT = performance.now(); clearTimeout(vt); vt = setTimeout(() => api('music.vol', { v: +vol.value }, true).catch(() => {}), 120); });
+  vol.addEventListener('input', () => { volT = performance.now(); clearTimeout(vt); vt = setTimeout(() => mApi('music.vol', { v: +vol.value }, true).catch(() => {}), 120); });
   let svt = 0;
   svol.addEventListener('input', () => { svT = performance.now(); svPct.textContent = svol.value + '%'; clearTimeout(svt);
-    svt = setTimeout(() => api('music.sysvol', { v: +svol.value }, true).then(d => { svT = performance.now(); showSv(d); }).catch(() => {}), 120); });
+    svt = setTimeout(() => mApi('music.sysvol', { v: +svol.value }, true).then(d => { svT = performance.now(); showSv(d); }).catch(() => {}), 120); });
   q.addEventListener('input', renderPl);
   ul.addEventListener('click', e => {
     const r = e.target.closest('.mu-row'); if (!r) return;
     const i = +r.dataset.i;
     if (e.target.closest('.mu-x')) {   // chỉ bỏ khỏi danh sách phát, không xóa tệp trên máy
       r.classList.add('gone');
-      api('music.remove', { i }).then(() => { toast('Đã bỏ khỏi danh sách phát'); plist = []; poll(); }).catch(() => r.classList.remove('gone'));
-    } else api('music.play', { i }).then(() => setTimeout(poll, 400)).catch(() => {});
+      mApi('music.remove', { i }).then(() => { toast('Đã bỏ khỏi danh sách phát'); plist = []; poll(); }).catch(() => r.classList.remove('gone'));
+    } else mApi('music.play', { i }).then(() => setTimeout(poll, 400)).catch(() => {});
   });
   const settings = myRole() === 'owner' && can('music.config') && h('button', { class: 'btn ghost small', onclick: musicConfig }, '⚙ Cài đặt');
+  // chọn máy đang phát: danh sách máy chủ có Winamp + bài đang phát ở từng máy
+  const where = h('select', { 'aria-label': 'Phát trên máy' }, h('option', { value: musicSrv }, T('Đang tìm máy phát nhạc…')));
+  const whereRow = h('div', { class: 'row mu-where' }, h('span', { class: 'small muted' }, T('Phát trên')), h('div', { class: 'grow' }, where),
+    h('button', { class: 'btn ghost small', title: T('Tải lại danh sách máy'), onclick: () => loadPlayers() }, '🔄'));
+  const loadPlayers = () => api('music.players', {}, true).then(list => {
+    list = Array.isArray(list) ? list : [];
+    if (!list.length) { where.replaceChildren(h('option', { value: '' }, T('Chưa thấy máy chủ Windows nào có Winamp'))); return; }
+    if (!list.some(p => p.id === musicSrv)) {
+      const pick = list.find(p => p.st === 1) || list.find(p => p.ok) || list[0];
+      musicSrv = pick.id; try { localStorage.setItem('lf-music-srv', musicSrv); } catch (e) {}
+    }
+    where.replaceChildren(...list.map(p => h('option', { value: p.id, selected: p.id === musicSrv },
+      `${p.name}${p.here ? ' ' + T('(máy đang nối)') : ''} — ${!p.ok ? T('Winamp chưa mở') : p.st === 1 ? '▶ ' + p.title : p.st === 3 ? '⏸ ' + p.title : T('đang dừng')}`)));
+  }).catch(() => {});
+  where.addEventListener('change', () => {
+    musicSrv = where.value; try { localStorage.setItem('lf-music-srv', musicSrv); } catch (e) {}
+    st = null; plist = []; lkey = -1; title.textContent = '—'; sub.textContent = ''; ul.replaceChildren(); poll();
+  });
   sheet('🎵 Nhạc', h('div', { class: 'mu' },
-    h('div', { class: 'card' }, title, sub, err, seek, h('div', { class: 'row between small muted' }, tpos, tlen),
+    h('div', { class: 'card' }, whereRow, title, sub, err, seek, h('div', { class: 'row between small muted' }, tpos, tlen),
       h('div', { class: 'mu-btns' }, ib('⏮', 'Bài trước', () => cmd('prev')), bplay, ib('⏭', 'Bài sau', () => cmd('next')), ib('⏹', 'Dừng', () => cmd('stop'))),
       h('div', { class: 'row' }, bshuf, brep, settings),
       h('div', { class: 'row mu-vol' }, h('span', {}, '🎵'), h('span', { class: 'small muted' }, 'Winamp'), vol), svRow),
     h('div', { class: 'card mu-lyr' }, lprev, lcur, lnext, lnone),
     h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, q), h('button', { class: 'btn small', onclick: () => musicBrowse(() => { plist = []; poll(); }) }, '➕ Thêm bài'),
       h('button', { class: 'btn ghost small', onclick: loadPl }, 'Tải lại')), ul)));
-  poll();
+  loadPlayers().then(poll);
   timer = setInterval(() => { if (!document.hidden) poll(); }, 1500);
   timer2 = setInterval(tick, 250);
 }
 // Duyệt thư mục trên máy chủ, kiểu File Explorer. Quản lý: truy cập nhanh + mọi ổ đĩa (máy chủ kiểm quyền);
 // nhân viên khác: chỉ các thư mục nhạc (music_dirs trong gen_remote.ini). Chạm tệp = phát ngay, ＋ = thêm vào cuối.
 async function musicBrowse(changed) {
-  const R = await api('music.roots', { all: true });
+  const R = await mApi('music.roots', { all: true });
   const music = R.music || [], all = !!R.all;
   if (!all && !music.length) return toast('Chưa có thư mục nhạc: đặt music_dirs= trong gen_remote.ini trên máy chủ (Winamp → Preferences → Plug-ins → Winamp Remote)', true);
   // vị trí: null = trang chủ; { a: 'C:\\x' } = đường dẫn tuyệt đối (Quản lý); { r, parts: [] } = trong thư mục nhạc r
@@ -1932,7 +1975,7 @@ async function musicBrowse(changed) {
     if (loc.parts.length) return go({ r: loc.r, parts: loc.parts.slice(0, -1) });
     go(all || music.length > 1 ? null : loc);
   };
-  const add = (name, play) => api('music.add', Object.assign(args(name), { play })).then(x => {
+  const add = (name, play) => mApi('music.add', Object.assign(args(name), { play })).then(x => {
     toast(play ? T('Đang phát') + ': ' + name : `${T('Đã thêm')} ${x.added} ${T('bài')}`); changed();
   }).catch(() => {});
   const crumbs = () => {
@@ -2000,7 +2043,7 @@ async function musicBrowse(changed) {
     if (!loc) return render();
     body.replaceChildren(h('p', { class: 'muted small' }, 'Đang tải…')); foot.textContent = '';
     const want = loc;
-    api('music.browse', args('')).then(x => { if (want === loc) { cur = x; render(); } })
+    mApi('music.browse', args('')).then(x => { if (want === loc) { cur = x; render(); } })
       .catch(() => { if (want === loc) { cur = { dirs: [], files: [] }; render(); } });
   }
   q.addEventListener('input', render);
@@ -2009,7 +2052,7 @@ async function musicBrowse(changed) {
   go(all || music.length > 1 ? null : { r: music[0].i, parts: [] });
 }
 async function musicConfig() {
-  const c = await api('music.config', {});
+  const c = await mApi('music.config', {});
   const port = h('input', { type: 'number', min: 1, max: 65535, value: c.port });
   const exe = h('input', { value: c.exe || '', autocomplete: 'off', spellcheck: 'false' });
   const pin = h('input', { type: 'password', autocomplete: 'off', placeholder: c.has_pin ? 'Đã đặt — để trống nếu giữ nguyên' : 'Trống = không dùng PIN' });
@@ -2023,7 +2066,7 @@ async function musicConfig() {
   btn.onclick = () => {
     const a = { port: +port.value, exe: exe.value.trim() };
     if (clr.checked) a.pin = ''; else if (pin.value) a.pin = pin.value;
-    busy(btn, api('music.config', a).then(() => { toast('Đã lưu'); close(); }).catch(() => {}));
+    busy(btn, mApi('music.config', a).then(() => { toast('Đã lưu'); close(); }).catch(() => {}));
   };
 }
 function scanSheet() {
