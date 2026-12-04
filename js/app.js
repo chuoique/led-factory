@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.30';
+const APP_VERSION = 'LED Factory 0.31';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -543,11 +543,13 @@ function r712Card(canIssue, st, reload) {
   const src = h('select', { 'aria-label': 'Đọc card qua' }, h('option', { value: '' }, T('Máy đang mở app (Trợ giúp LED Factory)')));
   const hint = () => { msg.className = 'small muted'; msg.style.color = ''; msg.textContent = T(src.value ? HINT_SRV : HINT_HERE); };
   src.addEventListener('change', () => { r712Src = src.value; try { localStorage.setItem('lf-r712-src', r712Src); } catch (e) {} found = []; draw(); hint(); });
-  api('r712.where', {}, true).then(list => {
-    (Array.isArray(list) ? list : []).forEach(m => src.append(h('option', { value: m.id, selected: m.id === r712Src }, T('Máy chủ') + ': ' + m.name)));
-    if (src.value !== r712Src) r712Src = src.value;
+  const loadSrc = () => api('r712.where', {}, true).then(list => {
+    src.replaceChildren(src.options[0], ...(Array.isArray(list) ? list : []).map(m => h('option', { value: m.id, selected: m.id === r712Src },
+      T('Máy chủ') + ': ' + m.name + (m.link === false ? ' ' + T('(cổng mạng dây chưa cắm)') : ''))));
+    src.value = r712Src; if (src.value !== r712Src) src.value = '';
     hint();
   }).catch(() => {});
+  loadSrc();
   const scan = () => src.value ? Conn.request('r712.scan', { srv: src.value }, 60000) : helperCall('/r712', null, 20000);
   const write = async (dna, key) => {
     if (!src.value) return r712Write(dna, key);
@@ -602,7 +604,8 @@ function r712Card(canIssue, st, reload) {
   })());
   return h('div', { class: 'card' }, h('h2', {}, 'Card R712 (FPGA) – mã chip & kích hoạt'),
     canIssue && !st.ready && h('p', { class: 'small', style: 'color:var(--bad)' }, 'Máy chủ này chưa có khóa riêng: chỉ đọc được mã chip, chưa cấp được mã.'),
-    h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Đọc card qua')), h('div', { class: 'grow' }, src)),
+    h('div', { class: 'row mu-where' }, h('span', { class: 'small muted' }, T('Đọc card qua')), h('div', { class: 'grow' }, src),
+      h('button', { class: 'btn ghost small', title: T('Tải lại danh sách máy'), onclick: () => loadSrc() }, '🔄')),
     msg, h('div', { class: 'row' }, read, all), box);
 }
 
