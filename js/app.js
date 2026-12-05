@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.31';
+const APP_VERSION = 'LED Factory 0.32';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1823,6 +1823,118 @@ async function unknownCodeSheet(r) {
 // Máy chủ chuyển lệnh sang máy đã chọn (args.srv); chưa chọn thì máy chủ tự tìm máy có Winamp.
 let musicSrv = (() => { try { return localStorage.getItem('lf-music-srv') || ''; } catch (e) { return ''; } })();
 const mApi = (op, a, quiet) => api(op, Object.assign({}, a, musicSrv ? { srv: musicSrv } : {}), quiet);
+// "Nghe trên điện thoại": tải tệp bài hát từ máy chủ (music.file, từng phần 96 KB qua kết nối có mã hoá sẵn có),
+// phát bằng <audio> của điện thoại. Sống ngoài bảng 🎵 (đóng bảng vẫn nghe); màn hình khoá / tai nghe điều khiển qua
+// Media Session. Bài sau được tải sẵn trong lúc nghe để chuyển bài được cả khi trình duyệt đang chạy nền.
+const PhoneMu = (() => {
+  const au = new Audio(); au.preload = 'auto'; au.setAttribute('playsinline', '');
+  const MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', m4b: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', wav: 'audio/wav',
+    aif: 'audio/aiff', aiff: 'audio/aiff', caf: 'audio/x-caf', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg; codecs=opus', webm: 'audio/webm',
+    wma: 'audio/x-ms-wma', ape: 'audio/ape' };
+  // 0,1 s im lặng: chạm nút là phát ngay cái này để iPhone "mở khoá" loa cho phần tử audio (tải xong mới phát được)
+  const SILENT = 'data:audio/wav;base64,UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YRAAAACAgICAgICAgICAgICAgICA';
+  const S = { on: false, srv: '', idx: -1, count: 0, title: '', ext: '', shuf: false, rep: false, load: '', err: '', wantPos: 0, fails: 0 };
+  const cache = new Map();          // i -> Promise<{i,key,url,title,ext}>
+  let unlocked = false, gen = 0;
+  const b64u8 = s => { const b = atob(s), u = new Uint8Array(b.length); for (let k = 0; k < b.length; k++) u[k] = b.charCodeAt(k); return u; };
+  const call = (op, a, ms) => Conn.request(op, Object.assign({}, a, S.srv ? { srv: S.srv } : {}), ms || 20000);
+  function unlock() {               // gọi ĐỒNG BỘ trong sự kiện chạm
+    if (unlocked) return;
+    try { au.src = SILENT; const p = au.play(); if (p) p.then(() => { unlocked = true; }).catch(() => {}); } catch (e) {}
+  }
+  async function fetchTrack(i, prog) {
+    const first = await call('music.file', { i, off: 0 });
+    const mime = MIME[first.ext] || 'audio/' + first.ext;
+    if (!au.canPlayType(mime.split(';')[0]) && !au.canPlayType(mime)) throw new Error(`${T('Điện thoại này không phát được tệp')} .${first.ext}`);
+    const size = first.size, parts = [b64u8(first.b64)], CH = first.n || 1;
+    let done = first.n;
+    if (prog) prog(done, size);
+    const offs = []; for (let o = first.n; o < size; o += CH) offs.push(o);
+    const got = new Map();
+    let next = 0;
+    const worker = async () => {
+      while (next < offs.length) {
+        const o = offs[next++];
+        let c, tries = 0;
+        for (;;) { try { c = await call('music.file', { i: first.i, off: o }); break; } catch (e) { if (++tries >= 3) throw e; } }
+        if (c.key !== first.key) throw new Error(T('Danh sách phát trên máy chủ vừa thay đổi, hãy chọn lại bài'));
+        got.set(o, b64u8(c.b64)); done += c.n; if (prog) prog(done, size);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    for (const o of offs) parts.push(got.get(o));
+    return { i: first.i, key: first.key, title: first.title, ext: first.ext, url: URL.createObjectURL(new Blob(parts, { type: mime.split(';')[0] })) };
+  }
+  function get(i, prog) {
+    if (!cache.has(i)) {
+      const p = fetchTrack(i, prog); cache.set(i, p);
+      p.catch(() => cache.delete(i));
+    }
+    return cache.get(i);
+  }
+  function trim(keep) {             // giữ trong bộ nhớ: bài đang nghe + bài sau
+    for (const [k, p] of cache) if (!keep.includes(k)) { cache.delete(k); p.then(t => URL.revokeObjectURL(t.url)).catch(() => {}); }
+  }
+  const nextIdx = d => {
+    if (!S.count) return -1;
+    if (S.shuf && S.count > 1 && d > 0) { let k; do k = Math.floor(Math.random() * S.count); while (k === S.idx); return k; }
+    const k = S.idx + d;
+    return k >= S.count ? (S.rep ? 0 : -1) : k < 0 ? (S.rep ? S.count - 1 : 0) : k;
+  };
+  let pre = -1;
+  async function play(i, pos) {
+    if (i < 0) { au.pause(); S.load = ''; emit(); return; }
+    const my = ++gen;
+    S.idx = i; S.err = ''; S.load = '0%'; S.wantPos = pos || 0;
+    if (pre !== i) au.pause();
+    emit();
+    try {
+      const t = await get(i, (d, n) => { if (my === gen) { S.load = Math.round(d / n * 100) + '%'; emit(); } });
+      if (my !== gen) return;
+      S.title = t.title; S.ext = t.ext; S.load = '';
+      au.src = t.url; au.currentTime = 0;
+      if (S.wantPos > 0) au.addEventListener('loadedmetadata', () => { try { au.currentTime = S.wantPos / 1000; } catch (e) {} }, { once: true });
+      await au.play();
+      S.fails = 0;
+      meta();
+      pre = nextIdx(1); trim([i, pre]);
+      if (pre >= 0 && pre !== i) get(pre).catch(() => {});   // tải sẵn bài sau
+    } catch (e) {
+      if (my !== gen) return;
+      S.load = ''; S.err = e && e.name === 'NotAllowedError' ? T('Chạm ▶ để phát') : (e.message || String(e));
+      emit();
+      if (e && e.name !== 'NotAllowedError' && S.on && ++S.fails < 5) setTimeout(() => { if (my === gen) play(nextIdx(1)); }, 1500);  // bài lỗi: bỏ qua
+    }
+  }
+  function meta() {
+    const ms = navigator.mediaSession; if (!ms) return;
+    try { ms.metadata = new MediaMetadata({ title: S.title || '—', artist: 'LED Factory', album: `${T('Bài')} ${S.idx + 1} / ${S.count}` }); } catch (e) {}
+  }
+  function posState() {
+    const ms = navigator.mediaSession;
+    if (ms && ms.setPositionState && isFinite(au.duration) && au.duration > 0) try { ms.setPositionState({ duration: au.duration, position: Math.min(au.currentTime, au.duration), playbackRate: 1 }); } catch (e) {}
+  }
+  if (navigator.mediaSession) {
+    const ms = navigator.mediaSession, set = (a, f) => { try { ms.setActionHandler(a, f); } catch (e) {} };
+    set('play', () => au.play().catch(() => {}));
+    set('pause', () => au.pause());
+    set('previoustrack', () => (au.currentTime > 3 ? (au.currentTime = 0) : play(nextIdx(-1))));
+    set('nexttrack', () => play(nextIdx(1)));
+    set('seekto', d => { if (d.seekTime != null) { au.currentTime = d.seekTime; posState(); } });
+  }
+  au.addEventListener('ended', () => { if (S.on) play(nextIdx(1)); });
+  au.addEventListener('error', () => { if (S.on && au.src !== SILENT && !S.load && au.src) { S.err = `${T('Điện thoại không phát được tệp')} .${S.ext}`; emit(); } });
+  for (const ev of ['play', 'pause', 'loadedmetadata']) au.addEventListener(ev, () => { posState(); emit(); });
+  const subs = new Set();
+  function emit() { for (const f of subs) try { f(); } catch (e) {} }
+  return {
+    S, au, unlock, play, nextIdx, sub: f => { subs.add(f); return () => subs.delete(f); },
+    playing: () => S.on && !au.paused && au.src !== SILENT,
+    toggle() { if (!S.on) return; unlock(); if (au.paused && au.src && au.src !== SILENT && !S.load) au.play().catch(() => {}); else if (!au.paused) au.pause(); else if (S.idx >= 0) play(S.idx, au.currentTime * 1000); },
+    start(srv, i, pos) { unlock(); S.on = true; S.srv = srv; S.fails = 0; play(i, pos); },
+    stop() { S.on = false; gen++; au.pause(); S.load = ''; trim([]); pre = -1; emit(); },
+  };
+})();
 async function musicSheet() {
   let st = null, at = 0, dragSeek = false, volT = 0, lyr = [], lkey = -1, plist = [], lastLi = -2, timer = 0, timer2 = 0, lastErr = '';
   const fmt = ms => { if (!(ms >= 0)) return '0:00'; const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); };
@@ -1845,6 +1957,8 @@ async function musicSheet() {
     bmute.classList.toggle('on', svMute); if (performance.now() - svT > 1500) svol.value = d.v; svPct.textContent = (performance.now() - svT > 1500 ? d.v : svol.value) + '%'; };
   const lprev = h('div', { class: 'muted small' }), lcur = h('div', { class: 'mu-lcur' }), lnext = h('div', { class: 'muted small' });
   const lnone = h('div', { class: 'muted small' }, 'Không có lời bài hát (.lrc)');
+  const lyrCard = h('div', { class: 'card mu-lyr' }, lprev, lcur, lnext, lnone);
+  const volRow = h('div', { class: 'row mu-vol' }, h('span', {}, '🎵'), h('span', { class: 'small muted' }, 'Winamp'), vol);
   const q = h('input', { placeholder: 'Tìm trong danh sách phát…', autocomplete: 'off' });
   const ul = h('div', { class: 'mu-pl' });
   const nowPos = () => { if (!st) return 0; let p = st.pos; if (st.st === 1) p += performance.now() - at; return st.len > 0 ? Math.min(p, st.len) : p; };
@@ -1868,7 +1982,9 @@ async function musicSheet() {
     lprev.textContent = i > 0 ? lyr[i - 1].s : ''; lcur.textContent = i >= 0 ? lyr[i].s : '♪';
     lnext.textContent = lyr[i + 1] ? lyr[i + 1].s : (i >= 0 ? T('♪ Hết lời ♪') : '');
   };
-  const markCur = () => { for (const r of ul.children) r.classList.toggle('cur', st && +r.dataset.i === st.idx); };
+  const P = PhoneMu.S, pa = PhoneMu.au;
+  const curIdx = () => P.on ? P.idx : st ? st.idx : -1;
+  const markCur = () => { const c = curIdx(); for (const r of ul.children) r.classList.toggle('cur', +r.dataset.i === c); };
   const renderPl = () => {
     const k = vn(q.value.trim()); let n = 0;
     ul.replaceChildren(...plist.map((t, i) => [t, i]).filter(([t]) => !k || vn(t).includes(k)).filter(() => ++n <= 500)
@@ -1882,6 +1998,10 @@ async function musicSheet() {
     if (!document.body.contains(ul)) return stop();
     try {
       const s = await mApi('music.status', {}, true); st = s; at = performance.now(); err.hidden = true; lastErr = '';
+      if (P.on && (!P.srv || P.srv === musicSrv)) { P.count = s.count; P.shuf = !!s.shuf; P.rep = !!s.rep; }
+      bshuf.classList.toggle('on', !!s.shuf); brep.classList.toggle('on', !!s.rep);
+      if (plist.length !== s.count) loadPl();
+      if (P.on) return;
       title.textContent = s.count ? s.title : T('(Danh sách phát trống)');
       sub.textContent = s.count ? `${T('Bài')} ${s.idx + 1} / ${s.count}${s.st === 3 ? ' · ' + T('Tạm dừng') : s.st === 0 ? ' · ' + T('Đã dừng') : ''}` : '';
       bplay.textContent = s.st === 1 ? '⏸' : '▶';
@@ -1894,18 +2014,40 @@ async function musicSheet() {
       if (e.message !== lastErr) { lastErr = e.message; err.textContent = e.message; err.hidden = false; }
     }
   }
+  let lastPi = -2;
   function tick() {
     if (!document.body.contains(ul)) return stop();
+    if (P.on) {               // đang nghe trên điện thoại: hiện trạng thái của loa điện thoại
+      title.textContent = P.title || plist[P.idx] || '—';
+      sub.textContent = '📱 ' + (P.load ? `${T('Đang tải bài về điện thoại…')} ${P.load}` : P.err ? P.err
+        : `${T('Bài')} ${P.idx + 1} / ${P.count}${pa.paused ? ' · ' + T('Tạm dừng') : ''}`);
+      const len = isFinite(pa.duration) ? pa.duration * 1000 : 0, p = pa.currentTime * 1000;
+      tpos.textContent = fmt(dragSeek ? seek.value / 1000 * len : p); tlen.textContent = fmt(len);
+      if (!dragSeek) seek.value = len > 0 ? Math.round(p / len * 1000) : 0;
+      bplay.textContent = PhoneMu.playing() ? '⏸' : '▶';
+      if (P.idx !== lastPi) { lastPi = P.idx; markCur(); }
+      return;
+    }
     if (!st) return;
     const p = nowPos();
     tpos.textContent = fmt(dragSeek ? seek.value / 1000 * st.len : p); tlen.textContent = fmt(st.len);
     if (!dragSeek) seek.value = st.len > 0 ? Math.round(p / st.len * 1000) : 0;
     showLyric(p);
   }
-  function stop() { clearInterval(timer); clearInterval(timer2); }
-  function cmd(c) { mApi('music.cmd', { c }).then(() => setTimeout(poll, 250)).catch(() => {}); }
+  function stop() { clearInterval(timer); clearInterval(timer2); unsub(); }
+  function cmd(c) {
+    if (P.on) {               // nút điều khiển áp cho loa điện thoại
+      PhoneMu.unlock();
+      if (c === 'play' || c === 'pause') PhoneMu.toggle();
+      else if (c === 'next' || c === 'prev') PhoneMu.play(PhoneMu.nextIdx(c === 'next' ? 1 : -1));
+      else if (c === 'stop') { pa.pause(); try { pa.currentTime = 0; } catch (e) {} }
+      else mApi('music.cmd', { c }).then(() => setTimeout(poll, 250)).catch(() => {});
+      return;
+    }
+    mApi('music.cmd', { c }).then(() => setTimeout(poll, 250)).catch(() => {}); }
   seek.addEventListener('input', () => { dragSeek = true; tick(); });
   seek.addEventListener('change', () => {
+    if (P.on) { if (isFinite(pa.duration)) pa.currentTime = seek.value / 1000 * pa.duration; dragSeek = false; return; }
     if (st && st.len > 0) { const ms = Math.round(seek.value / 1000 * st.len); mApi('music.seek', { ms }).then(() => { st.pos = ms; at = performance.now(); lastLi = -2; }).catch(() => {}); }
     dragSeek = false; setTimeout(poll, 300);
   });
@@ -1921,8 +2063,28 @@ async function musicSheet() {
     if (e.target.closest('.mu-x')) {   // chỉ bỏ khỏi danh sách phát, không xóa tệp trên máy
       r.classList.add('gone');
       mApi('music.remove', { i }).then(() => { toast('Đã bỏ khỏi danh sách phát'); plist = []; poll(); }).catch(() => r.classList.remove('gone'));
-    } else mApi('music.play', { i }).then(() => setTimeout(poll, 400)).catch(() => {});
+    } else if (P.on) { PhoneMu.unlock(); PhoneMu.play(i); }
+    else mApi('music.play', { i }).then(() => setTimeout(poll, 400)).catch(() => {});
   });
+  // 📱 chuyển nghe sang loa điện thoại (máy tính tạm dừng) / trả về máy tính (máy tính phát tiếp đúng chỗ đang nghe)
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  const phoneHint = h('p', { class: 'muted small', hidden: true }, isIOS && standalone
+    ? T('Mở từ biểu tượng ngoài màn hình chính, iPhone có thể dừng nhạc khi khoá màn hình hoặc chuyển app. Muốn nghe nền ổn định hãy mở app bằng Safari.')
+    : T('Khoá màn hình vẫn nghe tiếp; điều khiển bằng màn hình khoá hoặc tai nghe.'));
+  const bphone = h('button', { class: 'btn ghost small', onclick: () => {
+    if (P.on) {
+      const i = P.idx, ms = Math.round(pa.currentTime * 1000), was = PhoneMu.playing();
+      PhoneMu.stop();
+      if (was && i >= 0) mApi('music.play', { i }).then(() => setTimeout(() => mApi('music.seek', { ms }, true).then(() => setTimeout(poll, 300)).catch(() => {}), 800)).catch(() => {});
+    } else {
+      if (!st || !st.count) return toast(T('Danh sách phát trống'), true);
+      P.count = st.count; P.shuf = !!st.shuf; P.rep = !!st.rep;
+      PhoneMu.start(musicSrv, st.idx, st.st ? nowPos() : 0);
+      if (st.st === 1) mApi('music.cmd', { c: 'pause' }, true).catch(() => {});
+    }
+    view(); setTimeout(poll, 400);
+  } }, '📱 ' + T('Nghe trên điện thoại'));
   const settings = myRole() === 'owner' && can('music.config') && h('button', { class: 'btn ghost small', onclick: musicConfig }, '⚙ Cài đặt');
   // chọn máy đang phát: danh sách máy chủ có Winamp + bài đang phát ở từng máy
   const where = h('select', { 'aria-label': 'Phát trên máy' }, h('option', { value: musicSrv }, T('Đang tìm máy phát nhạc…')));
@@ -1939,17 +2101,25 @@ async function musicSheet() {
       `${p.name}${p.here ? ' ' + T('(máy đang nối)') : ''} — ${!p.ok ? T('Winamp chưa mở') : p.st === 1 ? '▶ ' + p.title : p.st === 3 ? '⏸ ' + p.title : T('đang dừng')}`)));
   }).catch(() => {});
   where.addEventListener('change', () => {
+    if (P.on) { PhoneMu.stop(); view(); }
     musicSrv = where.value; try { localStorage.setItem('lf-music-srv', musicSrv); } catch (e) {}
     st = null; plist = []; lkey = -1; title.textContent = '—'; sub.textContent = ''; ul.replaceChildren(); poll();
   });
   sheet('🎵 Nhạc', h('div', { class: 'mu' },
     h('div', { class: 'card' }, whereRow, title, sub, err, seek, h('div', { class: 'row between small muted' }, tpos, tlen),
       h('div', { class: 'mu-btns' }, ib('⏮', 'Bài trước', () => cmd('prev')), bplay, ib('⏭', 'Bài sau', () => cmd('next')), ib('⏹', 'Dừng', () => cmd('stop'))),
-      h('div', { class: 'row' }, bshuf, brep, settings),
-      h('div', { class: 'row mu-vol' }, h('span', {}, '🎵'), h('span', { class: 'small muted' }, 'Winamp'), vol), svRow),
-    h('div', { class: 'card mu-lyr' }, lprev, lcur, lnext, lnone),
+      h('div', { class: 'row' }, bshuf, brep, bphone, settings), phoneHint,
+      volRow, svRow),
+    lyrCard,
     h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, q), h('button', { class: 'btn small', onclick: () => musicBrowse(() => { plist = []; poll(); }) }, '➕ Thêm bài'),
       h('button', { class: 'btn ghost small', onclick: loadPl }, 'Tải lại')), ul)));
+  function view() {
+    bphone.classList.toggle('on', P.on); bphone.textContent = P.on ? '🖥 ' + T('Trả về loa máy tính') : '📱 ' + T('Nghe trên điện thoại');
+    volRow.hidden = P.on; if (P.on) svRow.hidden = true; lyrCard.hidden = P.on; phoneHint.hidden = !P.on; lastPi = -2;
+    if (!P.on) { title.textContent = st && st.count ? st.title : '—'; markCur(); }
+  }
+  const unsub = PhoneMu.sub(() => tick());
+  view();
   loadPlayers().then(poll);
   timer = setInterval(() => { if (!document.hidden) poll(); }, 1500);
   timer2 = setInterval(tick, 250);
