@@ -1355,10 +1355,11 @@ async function vReports(el) {
 
 // ---------- TÀI KHOẢN (vai trò sản xuất) ----------
 // Tab Tài khoản: 2 mục - tài khoản người dùng / điện thoại, máy tính đã ghép (trước là tab Thiết bị)
-const accSeg = cur => segBar(cur, [['users', '👥 Tài khoản'], ['devices', '📱 Điện thoại / máy tính'], ['helpers', '🖥 Trợ giúp từ xa']], k => { S.accTab = k; go('staff'); });
+const accSeg = cur => segBar(cur, [['users', '👥 Tài khoản'], ['devices', '📱 Điện thoại / máy tính'], ['helpers', '🖥 Trợ giúp từ xa'], ['rtvideo', '🎬 RT Videos']], k => { S.accTab = k; go('staff'); });
 async function vStaff(el) {
   if (S.accTab === 'devices') return vDevices(el);
   if (S.accTab === 'helpers') return vHelpers(el);
+  if (S.accTab === 'rtvideo') return vRtvideo(el);
   const ORDER = { chairman: 0, ceo: 1, owner: 2, assistant: 3, store: 4, tech: 5, sales: 6 };
   const rows = (await api('staff.list')).sort((a, b) => ((ORDER[a.role] ?? 9) - (ORDER[b.role] ?? 9)) || String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), 'vi'));
   el.replaceChildren(h('div', { class: 'card' }, accSeg('users'), h('button', { class: 'btn', onclick: () => staffEdit({}) }, '+ Thêm tài khoản'),
@@ -1465,6 +1466,71 @@ async function vHelpers(el) {
         h('div', { class: 'r small' }, d.online ? (st.rd === 1 ? 'Đang hỗ trợ' : HPATH[d.path] || 'Sẵn sàng') : (d.last_seen ? dmy(d.last_seen) : '—')),
         h('div', { class: 's' }, [st.user, st.w ? `${st.w} x ${st.h}` : '', st.ver ? `${T('bản')} ${st.ver}` : ''].filter(Boolean).join(' · ') || d.id));
     }) : h('div', { class: 'empty' }, 'Chưa có máy nào cài trợ giúp'))));
+}
+// ---------- RT VIDEOS: máy tính chạy "RT Videos editor" (RTvideos.exe) điều khiển card LED ----------
+// Máy chủ ra lệnh (nhóm / clip / thứ tự / im lặng), gửi video vào 1 nhóm, gửi bản cập nhật FPGA (file đặt sẵn trong web/rtvideo/fw và web/rtvideo/video).
+async function vRtvideo(el) {
+  const r = await api('rtvideo.list');
+  const rows = r.apps || [];
+  const pairBtn = h('button', { class: 'btn ghost small', onclick: () => busy(pairBtn, api('rtvideo.pair_code', {}).then(x => {
+    sheet('Ghép RT Videos', h('div', { style: 'display:grid;gap:10px' },
+      h('p', { class: 'small muted' }, 'Trên máy chạy RT Videos: bấm nút "Máy chủ" → Ghép với máy chủ LED, nhập mã và địa chỉ dưới đây. Mã dùng 1 lần, hết hạn sau ' + x.expires_min + ' phút.'),
+      h('dl', { class: 'kv' }, h('dt', {}, 'Mã ghép'), h('dd', { class: 'mono', style: 'font-size:1.2em' }, x.code),
+        h('dt', {}, 'Địa chỉ máy chủ'), h('dd', { class: 'mono' }, (x.lan || []).map(a => `${a}:${x.port}`).join(', ') || '—'))), []);
+  })).catch(() => {}) }, '🔗 Tạo mã ghép RT Videos');
+  el.replaceChildren(h('div', { class: 'card' }, accSeg('rtvideo'),
+    h('p', { class: 'small muted' }, 'Máy tính chạy RT Videos (điều khiển card LED): chọn nhóm / video đang phát, gửi video lên card, cập nhật firmware card. Video, firmware và bản app đặt sẵn trên máy chủ: data\rtvideo\video, data\rtvideo\fw, data\rtvideo\app (tên file không dấu, không dấu cách).'),
+    h('div', { class: 'row' }, pairBtn),
+    h('div', { class: 'list' }, rows.length ? rows.map(d => {
+      const st = (d.state || {}).st || {}, inf = (d.state || {}).info || {};
+      return h('div', { class: 'item', onclick: () => rtvSheet(d, r) },
+        h('div', { class: 'l' }, h('span', { class: 'dot ' + (d.online ? 'lan' : '') })),
+        h('div', { class: 't' }, d.name),
+        h('div', { class: 'r small' }, d.online ? (st.cards ? `${st.cards} card` : 'Chưa thấy card') : (d.last_seen ? dmy(d.last_seen) : '—')),
+        h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${r.avail_ver > inf.ver ? ' → ' + r.avail_ver : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : ''].filter(Boolean).join(' · ') || d.id));
+    }) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào ghép'))));
+}
+function rtvSheet(d, info) {
+  const s0 = d.state || {}, st = s0.st || {};
+  const groups = st.groups || ['Nhóm 1', 'Nhóm 2', 'Nhóm 3', 'Nhóm 4', 'Nhóm 5', 'Nhóm 6', 'Tất cả'];
+  let close;
+  const cmd = (what, v, el) => busy(el, api('rtvideo.cmd', { id: d.id, do: what, v }).then(() => { toast('Đã gửi lệnh'); setTimeout(() => { close(); go('staff'); }, 1200); })).catch(() => {});
+  const gsel = h('select', {}, groups.slice(0, 6).map((g, i) => h('option', { value: i, selected: i === st.group }, g)).concat([h('option', { value: 255, selected: st.group === 6 }, groups[6] || 'Tất cả')]));
+  const clips = (st.clips || []).filter(c => c.g === st.group || st.group === 6);
+  const csel = h('select', {}, clips.map(c => h('option', { value: c.i, selected: c.i === st.clip }, c.n)));
+  const vsel = h('select', {}, (info.video || []).map(f => h('option', { value: f.name }, `${f.name} (${Math.round(f.size / 1048576)} MB)`)));
+  const vgrp = h('select', {}, groups.slice(0, 6).map((g, i) => h('option', { value: i }, g)));
+  const fsel = h('select', {}, (info.fw || []).sort((a, b) => b.mtime - a.mtime).map(f => h('option', { value: f.name }, `${f.name} (${Math.round(f.size / 1024)} KB, ${dmy(f.mtime)})`)));
+  const ask = h('input', { type: 'checkbox', checked: true });
+  const log = (s0.log || []).slice(0, 8);
+  close = sheet(d.name, h('div', { style: 'display:grid;gap:10px' },
+    h('dl', { class: 'kv' },
+      h('dt', {}, 'Trạng thái'), h('dd', {}, d.online ? 'Đang kết nối (nội bộ)' : 'Không kết nối'),
+      h('dt', {}, 'Máy / người dùng'), h('dd', {}, [(s0.info || {}).host, (s0.info || {}).user].filter(Boolean).join(' / ') || '—'),
+      h('dt', {}, 'Card'), h('dd', {}, st.cards !== undefined ? `${st.cards}${st.found ? '' : ' (chưa đọc danh sách video)'}` : '—'),
+      h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
+      h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
+      h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id)),
+    d.online && h('div', { style: 'display:grid;gap:8px' },
+      field('Nhóm phát', h('div', { class: 'row' }, gsel, h('button', { class: 'btn small', onclick: e => cmd('group', +gsel.value, e.target) }, 'Phát nhóm này'))),
+      clips.length > 0 && field('Video trong nhóm đang phát', h('div', { class: 'row' }, csel, h('button', { class: 'btn small', onclick: e => cmd('jump', +csel.value, e.target) }, 'Phát video này'))),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn ghost small', onclick: e => cmd('order', 0, e.target) }, 'Lần lượt'),
+        h('button', { class: 'btn ghost small', onclick: e => cmd('order', 1, e.target) }, 'Ngẫu nhiên'),
+        h('button', { class: 'btn ghost small', onclick: e => cmd('quiet', st.quiet ? 0 : 1, e.target) }, st.quiet ? 'Tắt im lặng' : 'Im lặng'),
+        h('button', { class: 'btn ghost small', onclick: e => cmd('find', 0, e.target) }, 'Tìm lại card'),
+        info.avail_ver > 0 && h('button', { class: 'btn ghost small', onclick: e => busy(e.target, api('rtvideo.update', { id: d.id }).then(() => toast('Đã gửi bản app: máy RT Videos tải về rồi hỏi mở lại'))).catch(() => {}) },
+          ((s0.info || {}).ver || 0) < info.avail_ver ? '⬆ Cập nhật app' : '↻ Cài lại bản app')),
+      field('Gửi video lên card', h('div', { class: 'row' }, vsel, vgrp, h('button', { class: 'btn small', disabled: !(info.video || []).length,
+        onclick: e => busy(e.target, api('rtvideo.video', { id: d.id, file: vsel.value, group: +vgrp.value }).then(() => toast('Đã gửi: máy RT Videos tải về rồi nạp lên card'))).catch(() => {}) }, 'Gửi'))),
+      field('Cập nhật firmware card (vùng cập nhật, golden giữ nguyên)', h('div', { style: 'display:grid;gap:6px' }, fsel,
+        h('label', { class: 'small' }, ask, ' Hỏi người ở máy RT Videos trước khi ghi'),
+        h('button', { class: 'btn bad small', disabled: !(info.fw || []).length, onclick: e => {
+          if (!window.confirm(T(`Ghi firmware "${fsel.value}" vào mọi card của "${d.name}" rồi khởi động lại card?`))) return;
+          busy(e.target, api('rtvideo.fw', { id: d.id, file: fsel.value, ask: ask.checked ? 1 : 0, reboot: 1 }).then(() => toast('Đã gửi bản cập nhật'))).catch(() => {});
+        } }, '⬆ Cập nhật firmware')))),
+    log.length > 0 && h('div', { class: 'small' }, h('b', {}, 'Kết quả gần đây'),
+      log.map(l => h('div', { class: l.ok ? '' : 'muted' }, `${hm(l.t)} ${l.ok ? '✓' : '✗'} ${l.msg}`)))), []);
 }
 function helperSheet(d, info) {
   const st = d.state || {}, old = st.ver && info.avail_ver > st.ver;
