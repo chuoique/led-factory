@@ -128,10 +128,23 @@ const p2pOpen = () => p2p.state === 'open' && p2p.dc && p2p.dc.readyState === 'o
 const p2pReady = () => p2pOpen() && p2p.ok;
 // Thu tu duong: noi bo -> P2P -> Tailscale (lan.vpn: WebSocket toi dia chi 100.x cua may chu) -> kenh Internet cong cong
 const lanReal = () => lanOk() && !lan.vpn, vpnOk = () => lanOk() && lan.vpn;
-function path() { return lanReal() ? 'lan' : p2pReady() ? 'p2p' : vpnOk() ? 'vpn' : (active && active.welcomed) ? 'channel' : null; }
+// Vừa mở lại app sau khi iPhone ngủ: socket nội bộ / Tailscale / P2P có thể đã chết mà trình duyệt chưa biết (Tailscale
+// trên iPhone còn phải nối lại đường hầm) -> "nghi ngờ": không gửi yêu cầu qua đó cho tới khi nó trả lời 1 ping.
+const trusted = o => !o.suspect;
+function path() {
+  if (lanReal() && trusted(lan)) return 'lan';
+  if (p2pReady() && trusted(p2p)) return 'p2p';
+  if (vpnOk() && trusted(lan)) return 'vpn';
+  if (active && active.welcomed) return 'channel';
+  return lanReal() ? 'lan' : p2pReady() ? 'p2p' : vpnOk() ? 'vpn' : null;   // chỉ còn đường đang nghi ngờ: vẫn thử
+}
 function changed() {
   const p = path();
-  if (p !== lastPath) { if (lastPath && p) switches++; lastPath = p; log(`Đường dùng: ${p === 'lan' ? 'nội bộ ' + lan.host : p === 'p2p' ? 'P2P' : p === 'vpn' ? 'Tailscale ' + lan.host : p ? 'kênh ' + active.name : '(chưa có)'}`); }
+  if (p !== lastPath) {
+    if (lastPath && p) switches++; lastPath = p; log(`Đường dùng: ${p === 'lan' ? 'nội bộ ' + lan.host : p === 'p2p' ? 'P2P' : p === 'vpn' ? 'Tailscale ' + lan.host : p ? 'kênh ' + active.name : '(chưa có)'}`);
+    // có đường mới: yêu cầu đang chờ mà đã gửi qua đường khác (có thể đã chết) -> gửi lại qua đường này
+    if (p) { const via = p === 'channel' ? 'ch' : p; setTimeout(() => resendPending(`đường mới`, null, false, via), 0); }
+  }
   emit('state', diag());
 }
 
@@ -143,9 +156,10 @@ async function sendVia(b, obj, qos = 1) { if (!b || !b.client || !b.up) return f
 // Yêu cầu gắn với phiên (ep) của máy chủ nhận nó: máy chủ khác / đã khởi động lại sẽ từ chối, không làm lần hai.
 const bind = (obj, o) => { if (obj.type === 'api') { if (o && o.ep) obj.ep = o.ep; else delete obj.ep; } return obj; };
 async function send(obj) {   // tra ve duong da gui: 'lan' | 'p2p' | 'ch' | false
-  if (lanReal() && await sendLAN(bind(obj, lan))) return 'lan';
-  if (p2pReady() && sendP2P(bind(obj, p2p))) return 'p2p';
-  if (vpnOk() && await sendLAN(bind(obj, lan))) return 'vpn';
+  const p = path();
+  if (p === 'lan' && await sendLAN(bind(obj, lan))) return 'lan';
+  if (p === 'p2p' && sendP2P(bind(obj, p2p))) return 'p2p';
+  if (p === 'vpn' && await sendLAN(bind(obj, lan))) return 'vpn';
   return (await sendVia(active, bind(obj, active))) ? 'ch' : false;
 }
 const pathOf = via => via === 'p2p' ? p2p : via === 'lan' ? lan : via;
@@ -175,6 +189,7 @@ function onMsg(m, via) {
     o.ep = m.ep || '';
     o.rtts.push(Math.round(performance.now() - p.t)); if (o.rtts.length > 20) o.rtts.shift();
     o.lastPong = performance.now();
+    if (o.suspect) { o.suspect = false; log(`${via === 'lan' ? (lan.vpn ? 'Tailscale' : 'Nội bộ') : via === 'p2p' ? 'P2P' : via.name}: vẫn sống sau khi mở lại`); changed(); }
     if (via === 'p2p' && !p2p.ok) { p2p.ok = true; p2p.delay = 5000; log('P2P đã trả lời ping - dùng P2P'); changed(); }
     emit('state', diag());
     return;
@@ -225,7 +240,7 @@ function onMsg(m, via) {
       pathOf(via).ep = m.ep;
       if (m.safe && !p.again) { p.again = true; send(p.msg).then(v => { if (v) p.via = v; }); return; }
     }
-    pending.delete(m.id); clearTimeout(p.timer);
+    pending.delete(m.id); clearTimeout(p.timer); clearTimeout(p.retry);
     if (m.ok) p.resolve(m.data); else p.reject(new Error(m.error || 'Lỗi'));
   } else if (m.type === 'event') emit('event', m.topic);
 }
@@ -233,18 +248,40 @@ function onMsg(m, via) {
 // ---------- API ----------
 // chỉ dùng để chọn câu báo lỗi; máy chủ mới quyết định thao tác nào được làm lại (api_safe)
 const READ_OP = /\.(list|get|me|history|pkg_count|form_info|shot|usage|pending|summary|status|join_state|info|ca|profile|appointments|all|lookup|moves|put)$/;
+// Gửi lại yêu cầu chưa có trả lời qua đường đang dùng (kênh cũ chết / im lặng). Cùng id: máy chủ không làm lần hai khi
+// cùng phiên (ep). Thao tác ghi chỉ gửi lại khi chắc cùng phiên; thao tác chỉ đọc gửi lại thoải mái.
+async function resendPending(why, only, chOnly, notVia) {
+  for (const [id, q] of pending) {
+    if ((only && id !== only) || (chOnly && q.via !== 'ch') || (notVia && q.via === notVia)) continue;
+    if (!q.msg || q.resent >= 5) continue;
+    const read = READ_OP.test(q.msg.op), ep = q.msg.ep;
+    if (!read && !(ep && active && active.ep === ep)) continue;
+    if (!path()) continue;                              // chưa có đường nào: lần hẹn giờ sau gửi
+    const v = read ? await send(q.msg) : (await sendVia(active, q.msg)) ? 'ch' : false;
+    if (v && pending.has(id)) { q.resent = (q.resent || 0) + 1; q.via = v; log(`Gửi lại ${q.msg.op} (${why})`); }
+  }
+}
+const waitPath = ms => new Promise(res => { const t0 = performance.now(), f = () => path() ? res(true) : performance.now() - t0 > ms ? res(false) : setTimeout(f, 250); f(); });
 function request(op, args = {}, timeoutMs = 15000) {
   return new Promise(async (resolve, reject) => {
-    if (!path()) return reject(new Error('Chưa kết nối được máy chủ'));
+    // vừa mở lại app (iPhone ngủ dậy) / mạng vừa đổi: chờ tối đa 10 giây cho có đường, đừng báo lỗi ngay
+    if (!path() && !(await waitPath(10000))) return reject(new Error('Chưa kết nối được máy chủ'));
     const id = `${RID}-${++reqId}`;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(READ_OP.test(op) ? 'Máy chủ không trả lời, thử lại' : 'Máy chủ chưa trả lời. Hãy kiểm tra thao tác đã được lưu chưa trước khi làm lại.')); }, timeoutMs);
+    const timer = setTimeout(() => { pending.delete(id); clearTimeout(p.retry); reject(new Error(READ_OP.test(op) ? 'Máy chủ không trả lời, thử lại' : 'Máy chủ chưa trả lời. Hãy kiểm tra thao tác đã được lưu chưa trước khi làm lại.')); }, timeoutMs);
     const msg = { type: 'api', id, op, args };
-    const p = { resolve, reject, timer, msg, via: null };
+    const p = { resolve, reject, timer, msg, via: null, resent: 0 };
+    // kênh công cộng có thể nuốt mất tin (socket chết mà chưa biết): 6 giây chưa trả lời -> gửi lại 1 lần qua đường hiện tại
+    // 6 và 11 giây chưa trả lời -> gửi lại qua đường hiện tại (máy chủ nhận trùng id thì không làm lại)
+    p.retry = setTimeout(() => {
+      if (pending.get(id) !== p) return;
+      resendPending('6 giây chưa trả lời', id);
+      p.retry = setTimeout(() => { if (pending.get(id) === p) resendPending('11 giây chưa trả lời', id); }, 5000);
+    }, 6000);
     pending.set(id, p);
     p.via = await send(msg);
     // P2P đứt đúng lúc đang gửi (failP2P chưa kịp biết yêu cầu này): gửi lại, cùng id + ep nên máy chủ không làm lần hai
     if (p.via === 'p2p' && !p2pOpen() && msg.ep && pending.has(id) && await sendVia(active, msg)) p.via = 'ch';
-    if (!p.via) { pending.delete(id); clearTimeout(timer); reject(new Error('Mất kết nối, thử lại')); }
+    if (!p.via) { pending.delete(id); clearTimeout(timer); clearTimeout(p.retry); reject(new Error('Mất kết nối, thử lại')); }
   });
 }
 
@@ -271,13 +308,14 @@ function adoptLAN(ws, host, isVpn) {
   // dang di Tailscale ma tim thay mang noi bo that -> chuyen sang noi bo; nguoc lai thi giu
   if ((lanOk() && !(lan.vpn && !isVpn)) || lan.cut) { try { ws.close(); } catch {} return; }
   if (lan.ws && lan.ws !== ws) { const o = lan.ws; lan.ws = null; try { o.close(); } catch {} }
-  lan.ws = ws; lan.ep = ''; lan.host = host; lan.vpn = !!isVpn; lan.up = true; lan.welcomed = false; lan.state = `đã nối ${isVpn ? 'Tailscale ' : ''}${host}, chờ chào`;
+  lan.ws = ws; lan.ep = ''; lan.host = host; lan.vpn = !!isVpn; lan.up = true; lan.welcomed = false; lan.suspect = false; lan.state = `đã nối ${isVpn ? 'Tailscale ' : ''}${host}, chờ chào`;
   ws.onmessage = e => onEnv(e.data, 'lan');
   ws.onclose = () => {
     if (lan.ws !== ws) return;
     if (lan.welcomed) log(`Nội bộ: mất kết nối ${host}`);
-    lan.ws = null; lan.up = false; lan.welcomed = false; lan.state = 'mất kết nối, đang tìm lại…'; lan.lastProbe = 0;
+    lan.ws = null; lan.up = false; lan.welcomed = false; lan.suspect = false; lan.state = 'mất kết nối, đang tìm lại…'; lan.lastProbe = 0;
     ensureInternet('mất mạng nội bộ'); changed();
+    resendPending(lan.vpn ? 'mất đường Tailscale' : 'mất đường nội bộ');
   };
   if (pairing) { ws.send(pairing.env); return; }
   lan.helloAt = performance.now();
@@ -349,7 +387,7 @@ function cfg(b) {
   if (b.nostr) return { probe: 30000, mainPing: 3000, mainDead: 10000, bakPing: 30000, bakDead: 70000 };
   return { probe: PROBE_MS, mainPing: 2000, mainDead: DEAD_MS, bakPing: PROBE_MS, bakDead: PROBE_MS * 2 + 2000 };
 }
-function setActive(b, why) { if (b === active) return; const old = active; active = b; log(old ? `Kênh: ${old.name} → ${b.name} (${why})` : `Kênh: ${b.name} (${why})`); changed(); }
+function setActive(b, why) { if (b === active) return; const old = active; active = b; log(old ? `Kênh: ${old.name} → ${b.name} (${why})` : `Kênh: ${b.name} (${why})`); if (old) resendPending(`đổi sang ${b.name}`, null, true); changed(); }
 function pickBest(except) {
   const now = performance.now(), fresh = b => now - b.lastPong < cfg(b).probe * 2 + 5000;
   const ok = brokers.filter(b => b !== except && b.up && b.welcomed && fresh(b)).sort((x, y) => score(x) - score(y));
@@ -375,7 +413,8 @@ function onDown(b) {
 function makeMqtt(def) {
   const b = newChannel(def), tc = performance.now();
   const c = mqtt.connect(def.url, { clientId: 'lf-' + rhex(6), clean: true, keepalive: 20, reconnectPeriod: 3000, connectTimeout: 10000 });
-  b.client = { publish: (env, qos) => c.publish(`lf/${hex}/dev`, env, { qos }), end: () => c.end(true) };
+  b.client = { publish: (env, qos) => c.publish(`lf/${hex}/dev`, env, { qos }), end: () => c.end(true),
+    kick: () => { try { if (c.stream) c.stream.destroy(); else c.reconnect(); } catch {} } };   // socket chết sau khi iPhone ngủ: nối lại ngay
   c.on('connect', () => { c.subscribe(`lf/${hex}/pc`, { qos: 1 }); onUp(b, tc); });
   c.on('close', () => onDown(b));
   c.on('error', e => { b.failed = true; b.state = 'lỗi: ' + ((e && e.message) || '?'); });
@@ -407,6 +446,7 @@ function makeNostr(def) {
   b.client = {
     publish: env => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(['EVENT', NostrTools.finalizeEvent({ kind: NOSTR_KIND, created_at: Math.floor(Date.now() / 1000), tags: [['t', `lf-${hex}-d`]], content: env }, sk)])); },
     end: () => { stopped = true; try { ws.close(); } catch {} },
+    kick: () => { retry = 500; try { ws.close(); } catch {} },
   };
   openWS();
   return b;
@@ -629,11 +669,32 @@ function diag() {
   };
 }
 
+let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !running || pairing) return;
-  const now = performance.now();
+  if (document.hidden) { hiddenAt = performance.now(); return; }
+  if (!running || pairing) return;
+  const now = performance.now(), long = hiddenAt && now - hiddenAt > 20000;
   for (const b of brokers) if (b.up && !b.ntfy) { b.helloAt = now; sendVia(b, { type: 'hello' }); }
-  if (active) active.lastPong = now;
+  if (long) {
+    // vòng lặp đứng yên lúc ẩn: đồng hồ "còn sống" đã cũ -> đặt lại, nhưng đánh dấu nghi ngờ (không gửi yêu cầu qua đó)
+    // tới khi trả lời ping; 4 giây không trả lời thì bỏ
+    if (lanOk()) { lan.suspect = true; lan.lastPong = now; ping('lan'); }
+    if (p2pOpen()) { p2p.suspect = true; p2p.lastPong = now; ping('p2p'); }
+    if (active) active.lastPong = now;
+    // iPhone ngủ > 20 giây: socket của các kênh thường đã chết mà trình duyệt chưa biết. Kênh nào 4 giây không trả lời
+    // lời chào -> nối lại ngay (không chờ 10-30 giây mới phát hiện), yêu cầu đang chờ chuyển sang kênh còn sống.
+    log(`Mở lại app sau ${Math.round((now - hiddenAt) / 1000)} giây: kiểm tra các kênh`);
+    setTimeout(() => {
+      for (const b of brokers) if (b.up && b.client && b.client.kick && b.lastPong <= now) { log(`[${b.name}] không trả lời sau khi mở lại: nối lại`); b.welcomed = false; b.client.kick(); }   // không nhận yêu cầu tới khi chào lại
+      if (active && active.lastPong <= now) failover('kênh không trả lời sau khi mở lại');
+      if (lan.suspect && lan.ws) { log(`${lan.vpn ? 'Tailscale' : 'Nội bộ'} ${lan.host}: không trả lời sau khi mở lại, bỏ`); try { lan.ws.close(); } catch {} }
+      if (p2p.suspect && p2pOpen()) failP2P('không trả lời sau khi mở lại');
+      p2p.suspect = false;
+    }, 4000);
+    if (!lanOk()) lan.lastProbe = 0;
+    if (!p2pOpen() && p2p.state === 'failed') p2p.retryAt = now + 1000;
+    return;
+  } else if (active) active.lastPong = now;
   if (lanOk()) { lan.lastPong = now; ping('lan'); } else lan.lastProbe = 0;
   if (p2pOpen()) { p2p.lastPong = now; ping('p2p'); } else if (p2p.state === 'failed') p2p.retryAt = now + 1000;
 });

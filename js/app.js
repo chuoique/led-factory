@@ -1529,7 +1529,7 @@ function rtvSheet(d, info) {
         h('button', { class: 'btn small', onclick: e => busy(e.target, api('rtvideo.approve', { id: d.id }).then(() => { toast('Đã duyệt: app nhận đủ lệnh sau ít giây'); close(); go('staff'); })).catch(() => {}) }, '✓ Duyệt'),
         remove)),
     h('dl', { class: 'kv' },
-      h('dt', {}, 'Trạng thái'), h('dd', {}, d.online ? (d.path === 1 ? 'Đang kết nối (mạng nội bộ)' : 'Đang kết nối qua Internet (gửi video / firmware cần cùng mạng nội bộ)') : 'Không kết nối'),
+      h('dt', {}, 'Trạng thái'), h('dd', {}, d.online ? (d.path === 1 ? 'Đang kết nối (mạng nội bộ)' : d.path === 2 ? 'Đang kết nối qua Internet, P2P trực tiếp (gửi được video / firmware)' : 'Đang kết nối qua Internet, chưa có P2P (gửi video / firmware cần mạng nội bộ hoặc P2P)') : 'Không kết nối'),
       h('dt', {}, 'Máy / người dùng'), h('dd', {}, [(s0.info || {}).host, (s0.info || {}).user].filter(Boolean).join(' / ') || '—'),
       h('dt', {}, 'Card'), h('dd', {}, st.cards !== undefined ? `${st.cards}${st.found ? '' : ' (chưa đọc danh sách video)'}` : '—'),
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
