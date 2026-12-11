@@ -1483,23 +1483,24 @@ async function vRtvideo(el) {
     } }, '📋 Chép dòng ghép');
     const share = navigator.share && h('button', { class: 'btn ghost small', onclick: () => navigator.share({ text: line }).catch(() => {}) }, '📤 Gửi sang máy tính (Zalo…)');
     sheet('Ghép RT Videos', h('div', { style: 'display:grid;gap:10px' },
-      h('p', { class: 'small muted' }, 'Gửi dòng ghép dưới đây sang máy chạy RT Videos (Zalo, tin nhắn…), chép nó, rồi trong app bấm nút "Máy chủ" → Ghép với máy chủ LED: app tự điền mã và địa chỉ (hoặc bấm "Dán dòng ghép"). QR chứa đúng dòng này: quét bằng điện thoại để lấy chữ rồi gửi. Mã dùng 1 lần, hết hạn sau ' + x.expires_min + ' phút.'),
+      h('p', { class: 'small muted' }, 'Gửi dòng ghép dưới đây sang máy chạy RT Videos (Zalo, tin nhắn…), chép nó, rồi trong app bấm Ctrl+I: app tự điền (hoặc bấm "Dán dòng ghép"). Chỉ cần mã: app tự tìm máy chủ trong mạng nội bộ, không thấy thì ghép qua Internet. QR chứa đúng dòng này. Mã dùng 1 lần, hết hạn sau ' + x.expires_min + ' phút.'),
       box, h('div', { class: 'row' }, cp, share),
       h('div', { style: 'text-align:center' }, qrImg(line)),
       h('dl', { class: 'kv' }, h('dt', {}, 'Mã ghép'), h('dd', { class: 'mono', style: 'font-size:1.2em' }, x.code),
         h('dt', {}, 'Địa chỉ máy chủ'), h('dd', { class: 'mono' }, (x.lan || []).map(a => `${a}:${x.port}`).join(', ') || '—'))), []);
   })).catch(() => {}) }, '🔗 Tạo mã ghép RT Videos');
   el.replaceChildren(h('div', { class: 'card' }, accSeg('rtvideo'),
-    h('p', { class: 'small muted' }, 'Máy tính chạy RT Videos (điều khiển card LED): chọn nhóm / video đang phát, gửi video lên card, cập nhật firmware card. Video, firmware và bản app đặt sẵn trên máy chủ: data\rtvideo\video, data\rtvideo\fw, data\rtvideo\app (tên file không dấu, không dấu cách).'),
+    h('p', { class: 'small muted' }, 'Máy tính chạy RT Videos (điều khiển card LED): chọn nhóm / video đang phát, gửi video lên card, cập nhật firmware card. Video, firmware và bản app đặt sẵn trên máy chủ: data\\rtvideo\\video, data\\rtvideo\\fw, data\\rtvideo\\app (tên file không dấu, không dấu cách).'),
+    h('p', { class: 'small muted' }, 'App chưa ghép mã tự nối vào hệ thống và hiện ở đây là "Khách" (chỉ báo trạng thái). Bấm vào nó, so mã xác nhận với mã trong app (Ctrl+I), khớp thì bấm Duyệt để app nhận đủ lệnh.'),
     h('div', { class: 'row' }, pairBtn),
     h('div', { class: 'list' }, rows.length ? rows.map(d => {
       const st = (d.state || {}).st || {}, inf = (d.state || {}).info || {};
       return h('div', { class: 'item', onclick: () => rtvSheet(d, r) },
         h('div', { class: 'l' }, h('span', { class: 'dot ' + (d.online ? 'lan' : '') })),
-        h('div', { class: 't' }, d.name),
-        h('div', { class: 'r small' }, d.online ? (st.cards ? `${st.cards} card` : 'Chưa thấy card') : (d.last_seen ? dmy(d.last_seen) : '—')),
+        h('div', { class: 't' }, d.guest ? h('span', { class: 'chip plan' }, 'Khách - chờ duyệt') : '', d.guest ? ' ' : '', d.name),
+        h('div', { class: 'r small' }, d.online ? `${d.path === 1 ? '' : '🌐 '}${st.cards ? st.cards + ' card' : 'Chưa thấy card'}` : (d.last_seen ? dmy(d.last_seen) : '—')),
         h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${r.avail_ver > inf.ver ? ' → ' + r.avail_ver : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : ''].filter(Boolean).join(' · ') || d.id));
-    }) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào ghép'))));
+    }) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào nối vào'))));
 }
 function rtvSheet(d, info) {
   const s0 = d.state || {}, st = s0.st || {};
@@ -1514,15 +1515,27 @@ function rtvSheet(d, info) {
   const fsel = h('select', {}, (info.fw || []).sort((a, b) => b.mtime - a.mtime).map(f => h('option', { value: f.name }, `${f.name} (${Math.round(f.size / 1024)} KB, ${dmy(f.mtime)})`)));
   const ask = h('input', { type: 'checkbox', checked: true });
   const log = (s0.log || []).slice(0, 8);
+  const sas = (String(d.name).match(/\[(\d{4}-\d{4})\]\s*$/) || [])[1];
+  const remove = h('button', { class: 'btn bad small', onclick: e => {
+    if (!window.confirm(T(`Xoá "${d.name}"? App này sẽ không nối được với máy chủ nữa (muốn dùng lại: ghép bằng mã mới).`))) return;
+    busy(e.target, api('rtvideo.remove', { id: d.id }).then(() => { toast('Đã xoá'); close(); go('staff'); })).catch(() => {});
+  } }, d.guest ? '🗑 Không duyệt (xoá)' : '🗑 Xoá máy này');
   close = sheet(d.name, h('div', { style: 'display:grid;gap:10px' },
+    d.guest && h('div', { class: 'card', style: 'display:grid;gap:8px' },
+      h('b', {}, 'App khách: tự nối, chưa ghép mã. Chỉ báo trạng thái, chưa nhận lệnh.'),
+      h('div', {}, T('Mã xác nhận'), ': ', h('b', { class: 'mono', style: 'font-size:1.3em' }, sas || '—')),
+      h('p', { class: 'small muted' }, 'Trên máy chạy app bấm Ctrl+I: app hiện mã xác nhận. Hai mã giống nhau = đúng máy đó, bấm Duyệt. Khác nhau = có máy khác giả danh: đừng duyệt, bấm Không duyệt.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: e => busy(e.target, api('rtvideo.approve', { id: d.id }).then(() => { toast('Đã duyệt: app nhận đủ lệnh sau ít giây'); close(); go('staff'); })).catch(() => {}) }, '✓ Duyệt'),
+        remove)),
     h('dl', { class: 'kv' },
-      h('dt', {}, 'Trạng thái'), h('dd', {}, d.online ? 'Đang kết nối (nội bộ)' : 'Không kết nối'),
+      h('dt', {}, 'Trạng thái'), h('dd', {}, d.online ? (d.path === 1 ? 'Đang kết nối (mạng nội bộ)' : 'Đang kết nối qua Internet (gửi video / firmware cần cùng mạng nội bộ)') : 'Không kết nối'),
       h('dt', {}, 'Máy / người dùng'), h('dd', {}, [(s0.info || {}).host, (s0.info || {}).user].filter(Boolean).join(' / ') || '—'),
       h('dt', {}, 'Card'), h('dd', {}, st.cards !== undefined ? `${st.cards}${st.found ? '' : ' (chưa đọc danh sách video)'}` : '—'),
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
       h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
       h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id)),
-    d.online && h('div', { style: 'display:grid;gap:8px' },
+    d.online && !d.guest && h('div', { style: 'display:grid;gap:8px' },
       field('Nhóm phát', h('div', { class: 'row' }, gsel, h('button', { class: 'btn small', onclick: e => cmd('group', +gsel.value, e.target) }, 'Phát nhóm này'))),
       clips.length > 0 && field('Video trong nhóm đang phát', h('div', { class: 'row' }, csel, h('button', { class: 'btn small', onclick: e => cmd('jump', +csel.value, e.target) }, 'Phát video này'))),
       h('div', { class: 'row' },
@@ -1541,7 +1554,8 @@ function rtvSheet(d, info) {
           busy(e.target, api('rtvideo.fw', { id: d.id, file: fsel.value, ask: ask.checked ? 1 : 0, reboot: 1 }).then(() => toast('Đã gửi bản cập nhật'))).catch(() => {});
         } }, '⬆ Cập nhật firmware')))),
     log.length > 0 && h('div', { class: 'small' }, h('b', {}, 'Kết quả gần đây'),
-      log.map(l => h('div', { class: l.ok ? '' : 'muted' }, `${hm(l.t)} ${l.ok ? '✓' : '✗'} ${l.msg}`)))), []);
+      log.map(l => h('div', { class: l.ok ? '' : 'muted' }, `${hm(l.t)} ${l.ok ? '✓' : '✗'} ${l.msg}`))),
+    !d.guest && h('div', { class: 'row' }, remove)), []);
 }
 function helperSheet(d, info) {
   const st = d.state || {}, old = st.ver && info.avail_ver > st.ver;
