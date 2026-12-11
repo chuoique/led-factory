@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.33';
+const APP_VERSION = 'LED Factory 0.34';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1492,7 +1492,7 @@ async function vRtvideo(el) {
   el.replaceChildren(h('div', { class: 'card' }, accSeg('rtvideo'),
     h('p', { class: 'small muted' }, 'Máy tính chạy RT Videos (điều khiển card LED): chọn nhóm / video đang phát, gửi video lên card, cập nhật firmware card. Video, firmware và bản app đặt sẵn trên máy chủ: data\\rtvideo\\video, data\\rtvideo\\fw, data\\rtvideo\\app (tên file không dấu, không dấu cách).'),
     h('p', { class: 'small muted' }, 'App chưa ghép mã tự nối vào hệ thống và hiện ở đây là "Khách" (chỉ báo trạng thái). Bấm vào nó, so mã xác nhận với mã trong app (Ctrl+I), khớp thì bấm Duyệt để app nhận đủ lệnh.'),
-    h('div', { class: 'row' }, pairBtn),
+    h('div', { class: 'row' }, pairBtn, rows.some(d => d.vitri) && h('button', { class: 'btn ghost small', onclick: () => rtvMap(rows, r) }, '🗺 Bản đồ')),
     h('div', { class: 'list' }, rows.length ? rows.map(d => {
       const st = (d.state || {}).st || {}, inf = (d.state || {}).info || {};
       return h('div', { class: 'item', onclick: () => rtvSheet(d, r) },
@@ -1512,6 +1512,55 @@ function rtvPlace(v, long) {
   const isp = (g.nha_mang || '').replace(/\s*\(AS\d+\)$/, '');
   const where = g.nuoc === 'VN' ? [g.tinh, g.thanh_pho && g.thanh_pho !== g.tinh ? g.thanh_pho : ''].filter(Boolean).join(', ') : (g.nuoc ? T('Nước ngoài') + ' (' + g.nuoc + ')' : T('Không rõ'));
   return [where, isp].filter(Boolean).join(' · ') + (long ? ` (IP ${g.ip}, ${dmy(v.at)})` : '');
+}
+// Bản đồ máy RT Videos (Leaflet + OpenStreetMap; Leaflet nạp khi mở lần đầu, chép sẵn trong lib/leaflet)
+let _leaflet;
+function loadLeaflet() {
+  if (window.L && window.L.map) return Promise.resolve();
+  return _leaflet || (_leaflet = new Promise((ok, bad) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = 'lib/leaflet/leaflet.css';
+    document.head.appendChild(css);
+    const sc = document.createElement('script');
+    sc.src = 'lib/leaflet/leaflet.js';
+    sc.onload = () => ok();
+    sc.onerror = () => { _leaflet = null; bad(new Error(T('Không tải được thư viện bản đồ'))); };
+    document.head.appendChild(sc);
+  }));
+}
+function rtvMap(rows, info) {
+  const pts = rows.filter(d => d.vitri && d.vitri.vitri === 1 && d.vitri.geo && typeof d.vitri.geo.lat === 'number');
+  const box = h('div', { style: 'height:62vh;min-height:320px;border-radius:12px;overflow:hidden;background:#e5e3df' });
+  const close = sheet('Bản đồ máy RT Videos', h('div', { style: 'display:grid;gap:8px' }, box,
+    h('p', { class: 'small muted' }, `${pts.length}/${rows.length} ${T('máy có vị trí. Ghim đặt ở giữa tỉnh/thành theo IP, không phải đúng chỗ đặt máy. Xanh = có máy đang kết nối, xám = không. Máy chưa lên app bản 4 hoặc không cho chia sẻ thì không có trên bản đồ.')}`)), []);
+  loadLeaflet().then(() => {
+    const map = L.map(box).setView([16.2, 106.3], 5);
+    map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · IP Geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener">DB-IP</a>' }).addTo(map);
+    const groups = new Map();                       // cùng toạ độ (cùng tỉnh/thành) -> 1 ghim
+    for (const d of pts) {
+      const k = d.vitri.geo.lat.toFixed(3) + ',' + d.vitri.geo.lon.toFixed(3);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(d);
+    }
+    const ll = [];
+    for (const list of groups.values()) {
+      const g = list[0].vitri.geo, on = list.some(d => d.online), p = [g.lat, g.lon];
+      ll.push(p);
+      const pop = h('div', { style: 'display:grid;gap:6px;min-width:180px' },
+        h('b', {}, rtvPlace({ vitri: 1, geo: Object.assign({}, g, { nha_mang: '' }) }) || '—'),
+        list.map(d => h('div', {},
+          h('a', { href: '#', onclick: e => { e.preventDefault(); close(); rtvSheet(d, info); } }, d.name),
+          h('div', { class: 'small' }, (d.online ? '🟢 ' + T('đang kết nối') : '⚪ ' + T('lần cuối') + ' ' + (d.last_seen ? dmy(d.last_seen) : '—')) +
+            ((d.vitri.geo.nha_mang || '') ? ' · ' + d.vitri.geo.nha_mang.replace(/\s*\(AS\d+\)$/, '') : '')))));
+      L.circleMarker(p, { radius: Math.min(22, 9 + list.length * 2), color: on ? '#15803d' : '#4b5563', fillColor: on ? '#22c55e' : '#9ca3af', fillOpacity: 0.85, weight: 2 })
+        .addTo(map).bindPopup(pop).bindTooltip(String(list.length), { permanent: true, direction: 'center', className: 'rtv-pin' });
+    }
+    if (ll.length === 1) map.setView(ll[0], 9);
+    else if (ll.length > 1) map.fitBounds(ll, { padding: [40, 40], maxZoom: 9 });
+    setTimeout(() => map.invalidateSize(), 250);
+  }).catch(e => toast(e.message));
 }
 function rtvSheet(d, info) {
   const s0 = d.state || {}, st = s0.st || {};
