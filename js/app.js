@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.32';
+const APP_VERSION = 'LED Factory 0.33';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1499,8 +1499,19 @@ async function vRtvideo(el) {
         h('div', { class: 'l' }, h('span', { class: 'dot ' + (d.online ? 'lan' : '') })),
         h('div', { class: 't' }, d.guest ? h('span', { class: 'chip plan' }, 'Khách - chờ duyệt') : '', d.guest ? ' ' : '', d.name),
         h('div', { class: 'r small' }, d.online ? `${d.path === 1 ? '' : '🌐 '}${st.cards ? st.cards + ' card' : 'Chưa thấy card'}` : (d.last_seen ? dmy(d.last_seen) : '—')),
-        h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${r.avail_ver > inf.ver ? ' → ' + r.avail_ver : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : ''].filter(Boolean).join(' · ') || d.id));
+        h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${r.avail_ver > inf.ver ? ' → ' + r.avail_ver : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : '', rtvPlace(d.vitri) ? '📍 ' + rtvPlace(d.vitri) : ''].filter(Boolean).join(' · ') || d.id));
     }) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào nối vào'))));
+}
+// vị trí gần đúng của máy RT Videos (theo IP công cộng, chỉ chủ thấy): {vitri: 0 chưa chọn / 1 đồng ý / 2 không, geo, at}
+function rtvPlace(v, long) {
+  if (!v) return '';
+  if (v.vitri === 2) return long ? T('Người dùng không cho chia sẻ vị trí') : '';
+  if (v.vitri !== 1) return long ? T('Chưa có (app bản cũ, hoặc người dùng chưa trả lời câu hỏi chia sẻ vị trí)') : '';
+  const g = v.geo;
+  if (!g) return long ? T('Đồng ý chia sẻ, chưa tra được vị trí') : '';
+  const isp = (g.nha_mang || '').replace(/\s*\(AS\d+\)$/, '');
+  const where = g.nuoc === 'VN' ? [g.tinh, g.thanh_pho && g.thanh_pho !== g.tinh ? g.thanh_pho : ''].filter(Boolean).join(', ') : (g.nuoc ? T('Nước ngoài') + ' (' + g.nuoc + ')' : T('Không rõ'));
+  return [where, isp].filter(Boolean).join(' · ') + (long ? ` (IP ${g.ip}, ${dmy(v.at)})` : '');
 }
 function rtvSheet(d, info) {
   const s0 = d.state || {}, st = s0.st || {};
@@ -1531,6 +1542,7 @@ function rtvSheet(d, info) {
     h('dl', { class: 'kv' },
       h('dt', {}, 'Trạng thái'), h('dd', {}, d.online ? (d.path === 1 ? 'Đang kết nối (mạng nội bộ)' : d.path === 2 ? 'Đang kết nối qua Internet, P2P trực tiếp (gửi được video / firmware)' : 'Đang kết nối qua Internet, chưa có P2P (gửi video / firmware cần mạng nội bộ hoặc P2P)') : 'Không kết nối'),
       h('dt', {}, 'Máy / người dùng'), h('dd', {}, [(s0.info || {}).host, (s0.info || {}).user].filter(Boolean).join(' / ') || '—'),
+      d.vitri && h('dt', {}, 'Vị trí gần đúng'), d.vitri && h('dd', {}, rtvPlace(d.vitri, true), d.vitri.geo ? h('div', { class: 'small muted' }, T('Theo IP, sai số cỡ tỉnh/thành. '), h('a', { href: 'https://db-ip.com', target: '_blank', rel: 'noopener' }, 'IP Geolocation by DB-IP')) : ''),
       h('dt', {}, 'Card'), h('dd', {}, st.cards !== undefined ? `${st.cards}${st.found ? '' : ' (chưa đọc danh sách video)'}` : '—'),
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
       h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
