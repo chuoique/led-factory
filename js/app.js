@@ -1473,8 +1473,19 @@ async function vRtvideo(el) {
   const r = await api('rtvideo.list');
   const rows = r.apps || [];
   const pairBtn = h('button', { class: 'btn ghost small', onclick: () => busy(pairBtn, api('rtvideo.pair_code', {}).then(x => {
+    // 1 dòng cho app (RTvideos.exe tự tách mã + địa chỉ khi dán): RTV1:<mã>@<ip>[,<ip>]:<cổng>
+    const line = `RTV1:${x.code}@${(x.lan || []).join(',')}:${x.port}`;
+    const box = h('input', { value: line, readonly: true, class: 'mono', style: 'width:100%', onclick: e => e.target.select() });
+    const cp = h('button', { class: 'btn small', onclick: () => {
+      box.select();
+      (navigator.clipboard ? navigator.clipboard.writeText(line) : Promise.reject()).then(() => { cp.textContent = T('Đã chép'); })
+        .catch(() => { try { document.execCommand('copy'); cp.textContent = T('Đã chép'); } catch (e) { toast('Chọn dòng trên rồi chép bằng tay'); } });
+    } }, '📋 Chép dòng ghép');
+    const share = navigator.share && h('button', { class: 'btn ghost small', onclick: () => navigator.share({ text: line }).catch(() => {}) }, '📤 Gửi sang máy tính (Zalo…)');
     sheet('Ghép RT Videos', h('div', { style: 'display:grid;gap:10px' },
-      h('p', { class: 'small muted' }, 'Trên máy chạy RT Videos: bấm nút "Máy chủ" → Ghép với máy chủ LED, nhập mã và địa chỉ dưới đây. Mã dùng 1 lần, hết hạn sau ' + x.expires_min + ' phút.'),
+      h('p', { class: 'small muted' }, 'Gửi dòng ghép dưới đây sang máy chạy RT Videos (Zalo, tin nhắn…), chép nó, rồi trong app bấm nút "Máy chủ" → Ghép với máy chủ LED: app tự điền mã và địa chỉ (hoặc bấm "Dán dòng ghép"). QR chứa đúng dòng này: quét bằng điện thoại để lấy chữ rồi gửi. Mã dùng 1 lần, hết hạn sau ' + x.expires_min + ' phút.'),
+      box, h('div', { class: 'row' }, cp, share),
+      h('div', { style: 'text-align:center' }, qrImg(line)),
       h('dl', { class: 'kv' }, h('dt', {}, 'Mã ghép'), h('dd', { class: 'mono', style: 'font-size:1.2em' }, x.code),
         h('dt', {}, 'Địa chỉ máy chủ'), h('dd', { class: 'mono' }, (x.lan || []).map(a => `${a}:${x.port}`).join(', ') || '—'))), []);
   })).catch(() => {}) }, '🔗 Tạo mã ghép RT Videos');
