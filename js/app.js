@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.34';
+const APP_VERSION = 'LED Factory 0.35';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1497,7 +1497,7 @@ async function vRtvideo(el) {
       const st = (d.state || {}).st || {}, inf = (d.state || {}).info || {};
       return h('div', { class: 'item', onclick: () => rtvSheet(d, r) },
         h('div', { class: 'l' }, h('span', { class: 'dot ' + (d.online ? 'lan' : '') })),
-        h('div', { class: 't' }, d.guest ? h('span', { class: 'chip plan' }, 'Khách - chờ duyệt') : '', d.guest ? ' ' : '', d.name),
+        h('div', { class: 't' }, d.guest ? h('span', { class: 'chip plan' }, 'Khách - chờ duyệt') : '', d.guest ? ' ' : '', (d.state || {}).help_at ? h('span', { class: 'chip void' }, '🆘 Xin hỗ trợ') : '', (d.state || {}).help_at ? ' ' : '', d.name),
         h('div', { class: 'r small' }, d.online ? `${d.path === 1 ? '' : '🌐 '}${st.cards ? st.cards + ' card' : 'Chưa thấy card'}` : (d.last_seen ? dmy(d.last_seen) : '—')),
         h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${r.avail_ver > inf.ver ? ' → ' + r.avail_ver : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : '', rtvPlace(d.vitri) ? '📍 ' + rtvPlace(d.vitri) : ''].filter(Boolean).join(' · ') || d.id));
     }) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào nối vào'))));
@@ -1596,6 +1596,11 @@ function rtvSheet(d, info) {
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
       h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
       h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id)),
+    s0.help_at && h('div', { class: 'card', style: 'border-color:var(--bad)' }, h('b', {}, `🆘 ${T('Người dùng xin hỗ trợ lúc')} ${hm(s0.help_at)}`),
+      h('p', { class: 'small muted' }, d.guest ? 'App chưa được duyệt: so mã xác nhận rồi bấm Duyệt trước, sau đó mới xem màn hình được.' : 'Bấm "Xem màn hình" bên dưới: app bên đó hỏi người dùng Cho phép rồi mới hiện hình.')),
+    d.online && !d.guest && h('div', { class: 'row' },
+      h('button', { class: 'btn', onclick: () => { close(); rdViewer(d); } }, '🖥 Xem & điều khiển màn hình'),
+      h('span', { class: 'small muted' }, d.path === 3 ? 'Đang nối qua Internet chậm, chưa có P2P: chưa xem được hình (chờ P2P hoặc mạng nội bộ).' : 'Người dùng phải bấm Cho phép; họ dừng được bất cứ lúc nào.')),
     d.online && !d.guest && h('div', { style: 'display:grid;gap:8px' },
       field('Nhóm phát', h('div', { class: 'row' }, gsel, h('button', { class: 'btn small', onclick: e => cmd('group', +gsel.value, e.target) }, 'Phát nhóm này'))),
       clips.length > 0 && field('Video trong nhóm đang phát', h('div', { class: 'row' }, csel, h('button', { class: 'btn small', onclick: e => cmd('jump', +csel.value, e.target) }, 'Phát video này'))),
@@ -1808,10 +1813,10 @@ function rdViewer(d) {
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', onKey, true);
   window.addEventListener('blur', releaseAll);
-  const poll = setInterval(() => api('helper.list', {}, true).then(r => {
+  const poll = setInterval(() => api('helper.list', { id: d.id }, true).then(r => {
     if (closed) return;
     const x = (r.helpers || []).find(z => z.id === d.id), st = (x && x.state) || {};
-    status.textContent = T(!x || !x.online ? 'Máy trợ giúp mất kết nối'
+    status.textContent = T(!x || !x.online ? 'Máy bên đó mất kết nối'
       : st.rd === 2 ? 'Đang chờ người dùng bên đó bấm Cho phép…'
       : st.rd === 1 ? (st.frame_age_ms >= 0 && st.frame_age_ms < 5000 ? `${T(viewOnly ? 'Đang xem' : 'Đang điều khiển')} · ${T(HPATH[x.path] || '')}` : 'Đang chờ hình…')
       : st.why === 'denied' ? 'Người dùng KHÔNG cho phép' : st.why === 'timeout' ? 'Người dùng không trả lời' : st.why ? 'Người dùng đã dừng phiên hỗ trợ' : 'Đang kết nối…');
