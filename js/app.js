@@ -2587,37 +2587,47 @@ async function trashSheet() {
 }
 // Khóa chủ trên USB (KE_HOACH_HO_TRO_TU_XA.md giai đoạn D): chỉ nằm trong RAM máy chủ, mở bằng mật khẩu qua HTTPS nội bộ.
 // Mở đến khi máy chủ khởi động lại hoặc bấm "Khóa lại". Sai 5 lần: khóa 15 phút.
-function chuBox() {
+// Khóa trên USB (2026-12-19/20): khóa chủ (ký lệnh RT Videos) + khóa bản quyền (tạo id mạch F103 / card R712).
+// Mỗi khóa 1 file trên USB, mật khẩu riêng, mở / khóa riêng; giữ trong RAM máy chủ đến khi khởi động lại.
+function usbKeySection(op, name, file, use, pwHint) {
   const body = h('div', { style: 'display:grid;gap:6px' }, h('span', { class: 'small muted' }, 'Đang tải…'));
-  const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Mật khẩu khóa chủ' });
+  const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: pwHint });
   const short = x => x ? x.slice(0, 16) + '…' : '';
   const show = st => {
-    const rows = [];
+    const rows = [h('div', { style: 'font-weight:600;margin-top:4px' }, name)];
     rows.push(h('dl', { class: 'kv' },
-      h('dt', {}, 'USB'), h('dd', {}, st.co_usb ? `✅ đang cắm (${st.usb}) · khóa ${short(st.usb_pub)}` : '⚪ chưa cắm'),
-      h('dt', {}, 'Khóa chủ'), h('dd', {}, st.mo ? h('span', { style: 'color:green;font-weight:600' }, `🔓 Đang mở · ${short(st.pub)} · ${st.mo_boi} · ${hm(st.mo_luc)}`) : '🔒 Đang khóa')));
+      h('dt', {}, 'USB'), h('dd', {}, st.co_usb ? (st.usb_sai ? `⚠ ${st.usb}: KHÔNG khớp khóa công khai trong firmware` : `✅ đang cắm (${st.usb}) · khóa ${short(st.usb_pub)}`) : `⚪ chưa cắm (${file})`),
+      h('dt', {}, 'Trạng thái'), h('dd', {}, st.mo ? h('span', { style: 'color:green;font-weight:600' }, `🔓 Đang mở · ${short(st.pub)} · ${st.mo_boi} · ${hm(st.mo_luc)}`) : '🔒 Đang khóa')));
+    if (st.file_tran) rows.push(h('div', { class: 'small', style: 'color:var(--warn, #c80)' }, `⚠ Máy chủ còn file khóa KHÔNG mật khẩu (${st.file_tran}). Khi khóa USB chưa mở, Tạo mã vẫn dùng file này. Chỉ hủy file sau khi Tạo mã bằng USB chạy tốt.`));
     if (st.khoa_con_s) rows.push(h('div', { class: 'small', style: 'color:var(--bad)' }, `⚠ Sai mật khẩu nhiều lần: thử lại sau ${Math.ceil(st.khoa_con_s / 60)} phút`));
     if (st.mo) {
-      rows.push(h('p', { class: 'small muted' }, 'Rút USB ra được. Khóa mất khi máy chủ tắt / khởi động lại hoặc bấm Khóa lại. Khi không cần ký lệnh, nên khóa lại.'));
-      rows.push(h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: e => busy(e.target, api('chu.lock', {}).then(x => { toast('Đã khóa lại'); show(x); })).catch(() => {}) }, '🔒 Khóa lại')));
-    } else if (!st.co_usb) {
-      rows.push(h('p', { class: 'small muted' }, 'Cần cắm USB khóa chủ (file chu.key) vào máy chủ này. Mỗi máy chủ (Windows, Pi) mở khóa riêng.'));
+      rows.push(h('p', { class: 'small muted' }, `Rút USB ra được. Khóa mất khi máy chủ tắt / khởi động lại hoặc bấm Khóa lại. ${use}`));
+      rows.push(h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: e => busy(e.target, api(op + '.lock', {}).then(x => { toast('Đã khóa lại'); show(x); })).catch(() => {}) }, '🔒 Khóa lại')));
+    } else if (!st.co_usb || st.usb_sai) {
+      rows.push(h('p', { class: 'small muted' }, `Cần cắm USB có file ${file} vào máy chủ này. Mỗi máy chủ (Windows, Pi) mở khóa riêng.`));
     } else {
       const go = e => {
         const v = pw.value; pw.value = '';
         if (!v) return;
-        busy(e.target, api('chu.unlock', { pw: v }).then(x => { toast('Đã mở khóa chủ'); show(x); })).catch(() => refresh());
+        busy(e.target, api(op + '.unlock', { pw: v }).then(x => { toast('Đã mở ' + name.toLowerCase()); show(x); })).catch(() => refresh());
       };
       pw.onkeydown = e => { if (e.key === 'Enter') go({ target: unl }); };
-      const unl = h('button', { class: 'btn', onclick: go }, '🔓 Mở khóa chủ');
+      const unl = h('button', { class: 'btn', onclick: go }, '🔓 Mở ' + name.toLowerCase());
       rows.push(h('div', { class: 'row' }, pw, unl));
       if (location.protocol !== 'https:') rows.push(h('div', { class: 'small', style: 'color:var(--bad)' }, '⚠ Chỉ mở khóa được trên trang https:// của máy chủ (mạng nội bộ hoặc Tailscale).'));
     }
     body.replaceChildren(...rows);
   };
-  const refresh = () => api('chu.status', {}, true).then(show).catch(() => body.replaceChildren(h('span', { class: 'small muted' }, 'Máy chủ này chưa có tính năng khóa chủ.')));
+  const refresh = () => api(op + '.status', {}, true).then(show).catch(() => body.replaceChildren(h('span', { class: 'small muted' }, `${name}: máy chủ này chưa có tính năng này.`)));
   setTimeout(refresh, 0);
-  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '🔑 Khóa chủ'), h('button', { class: 'btn ghost small', onclick: refresh }, '↻')), body);
+  return { body, refresh };
+}
+function chuBox() {
+  const a = usbKeySection('chu', 'Khóa chủ', 'chu.key', 'Khi không cần ký lệnh, nên khóa lại.', 'Mật khẩu khóa chủ');
+  const b = usbKeySection('bq', 'Khóa bản quyền', 'banquyen.key', 'Trong lúc mở, thợ Tạo mã (mạch F103, card R712) được trên máy chủ này.', 'Mật khẩu khóa bản quyền');
+  const refresh = () => { a.refresh(); b.refresh(); };
+  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '🔑 Khóa chủ & khóa bản quyền'), h('button', { class: 'btn ghost small', onclick: refresh }, '↻')),
+    a.body, h('hr', { style: 'border:0;border-top:1px solid var(--line, #333);margin:8px 0' }), b.body);
 }
 async function vSystem(el) {
   const owner = isAdmin();
