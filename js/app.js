@@ -1562,6 +1562,61 @@ function rtvMap(rows, info) {
     setTimeout(() => map.invalidateSize(), 250);
   }).catch(e => toast(e.message));
 }
+// Chẩn đoán từ xa (2026-12-19): danh sách lệnh cố định, chỉ đọc; app không hỏi người ở máy. Kết quả lưu ở máy chủ data/chan_doan/<máy>.
+function rtvDiagBox(d) {
+  const list = h('div', { style: 'display:grid;gap:4px' }, h('span', { class: 'small muted' }, 'Đang tải…'));
+  const fmtTime = ms => { const t = new Date(ms); return `${pad(t.getDate())}/${pad(t.getMonth() + 1)} ${hm(ms)}`; };
+  let shown = null;                               /* names on screen: redraw only when they change (open "Xem" stay open) */
+  const load = () => api('rtvideo.diag_list', { id: d.id }, true).then(rows => {
+    const names = rows.map(f => f.name).join('|');
+    if (names === shown) return rows;
+    shown = names;
+    list.replaceChildren();
+    if (!rows.length) { list.append(h('span', { class: 'small muted' }, 'Chưa có kết quả chẩn đoán.')); return; }
+    rows.forEach(f => {
+      const j = f.json, isJson = !!j;
+      const pre = h('pre', { class: 'small mono', style: 'display:none;max-height:300px;overflow:auto;white-space:pre-wrap;margin:4px 0' }, isJson ? JSON.stringify(j.data !== undefined ? j.data : j, null, 1) : '');
+      const dl = h('button', { class: 'btn ghost small', onclick: e => busy(e.target, api('rtvideo.diag_get', { id: d.id, name: f.name }).then(r => {
+        const bin = atob(r.b64), u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        const url = URL.createObjectURL(new Blob([u8], { type: 'application/octet-stream' }));
+        const a = h('a', { href: url, download: f.name });
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      })).catch(() => {}) }, '⬇');
+      list.append(h('div', {},
+        h('div', { class: 'row small' },
+          h('span', {}, `${fmtTime(f.mtime)} ${isJson ? (j.ok ? '✓' : '✗') : '📄'} ${isJson ? (j.what || '') + (j.msg ? ' · ' + j.msg : '') + (j.luu ? ' · ' + j.luu : '') : f.name + ' (' + Math.round(f.size / 1024) + ' KB)'}`),
+          isJson && h('button', { class: 'btn ghost small', onclick: () => { pre.style.display = pre.style.display === 'none' ? 'block' : 'none'; } }, 'Xem'),
+          dl),
+        pre));
+    });
+    return rows;
+  }).catch(() => { shown = null; list.replaceChildren(h('span', { class: 'small muted' }, 'Không đọc được danh sách.')); return []; });
+  const run = (what, extra, btn) => busy(btn, api('rtvideo.diag', Object.assign({ id: d.id, what }, extra)).then(x => {
+    toast('Đã gửi lệnh chẩn đoán');
+    const rid = x && x.rid;                       /* poll until this order's result is in (cap: up to 30 s + sending) */
+    let n = 0; const tick = () => load().then(rows => {
+      if (rid && rows.some(f => f.json && f.json.rid === rid)) return;
+      if (++n < 60 && document.body.contains(list)) setTimeout(tick, 3000);
+    });
+    setTimeout(tick, 1500);
+  })).catch(() => {});
+  const secs = h('select', {}, [5, 10, 20, 30].map(v => h('option', { value: v }, v + ' s')));
+  const lines = h('select', {}, [200, 1000, 5000].map(v => h('option', { value: v }, v + ' dòng')));
+  const lname = h('select', {}, h('option', { value: 'lf' }, 'lf.log (kết nối máy chủ)'), h('option', { value: 'remix' }, 'remix'), h('option', { value: 'audio' }, 'âm thanh'));
+  setTimeout(load, 0);
+  return h('div', { class: 'card', style: 'display:grid;gap:6px' },
+    h('b', {}, '🩺 Chẩn đoán từ xa'),
+    h('span', { class: 'small muted' }, 'Chỉ đọc, không hỏi người ở máy (app báo một dòng). Nhật ký và gói mạng cần mạng nội bộ hoặc P2P.'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn ghost small', onclick: e => run('info', {}, e.target) }, 'Thông tin máy'),
+      h('button', { class: 'btn ghost small', onclick: e => run('cards', {}, e.target) }, 'Đọc trạng thái card')),
+    h('div', { class: 'row' }, lname, lines, h('button', { class: 'btn ghost small', onclick: e => run('log', { name: lname.value, lines: +lines.value }, e.target) }, 'Lấy nhật ký')),
+    h('div', { class: 'row' }, secs, h('button', { class: 'btn ghost small', onclick: e => run('cap', { secs: +secs.value }, e.target) }, 'Ghi gói mạng card (.pcap)')),
+    h('div', { class: 'row' }, h('b', { class: 'small' }, 'Kết quả'), h('button', { class: 'btn ghost small', onclick: () => { shown = null; load(); } }, '↻')),
+    list);
+}
 function rtvSheet(d, info) {
   const s0 = d.state || {}, st = s0.st || {};
   const groups = st.groups || ['Nhóm 1', 'Nhóm 2', 'Nhóm 3', 'Nhóm 4', 'Nhóm 5', 'Nhóm 6', 'Tất cả'];
@@ -1574,6 +1629,18 @@ function rtvSheet(d, info) {
   const vgrp = h('select', {}, groups.slice(0, 6).map((g, i) => h('option', { value: i }, g)));
   const fsel = h('select', {}, (info.fw || []).sort((a, b) => b.mtime - a.mtime).map(f => h('option', { value: f.name }, `${f.name} (${Math.round(f.size / 1024)} KB, ${dmy(f.mtime)})`)));
   const ask = h('input', { type: 'checkbox', checked: true });
+  const chuPv = (s0.info || {}).chu || 0;
+  // Giai đoạn C (2026-12-19): đánh dấu "máy của chủ" = bản ghi có chữ ký khóa chủ, app lưu lại. Cần khóa chủ đang mở.
+  const cfw = h('input', { type: 'checkbox', checked: !!(chuPv & 1) }), crd = h('input', { type: 'checkbox', checked: !!(chuPv & 2) });
+  const chuMark = on => e => busy(e.target, api('rtvideo.chu_mark', { id: d.id, on: on ? 1 : 0, fw: cfw.checked ? 1 : 0, rd: crd.checked ? 1 : 0 })
+    .then(() => { toast(on ? 'Đã gửi đánh dấu máy của chủ' : 'Đã gửi bỏ đánh dấu'); setTimeout(() => { close(); go('staff'); }, 1500); })).catch(() => {});
+  const chuCard = d.online && !d.guest && (s0.info || {}).ky && isAdmin() && h('div', { class: 'card', style: 'display:grid;gap:6px' },
+    h('b', {}, '🔑 Máy của chủ'),
+    h('span', { class: 'small muted' }, 'Máy của chủ: lệnh có chữ ký khóa chủ được làm không cần hỏi người ở máy. Cần mở khóa chủ trên máy chủ (Hệ thống → Khóa chủ). Thanh đỏ và nút dừng vẫn hiện khi xem màn hình.'),
+    h('label', { class: 'small' }, cfw, ' Nạp firmware không hỏi'),
+    h('label', { class: 'small' }, crd, ' Xem & điều khiển màn hình không hỏi'),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: chuMark(1) }, chuPv ? 'Cập nhật đánh dấu' : 'Đánh dấu máy của chủ'),
+      chuPv > 0 && h('button', { class: 'btn ghost small', onclick: chuMark(0) }, 'Bỏ đánh dấu')));
   const log = (s0.log || []).slice(0, 8);
   const sas = (String(d.name).match(/\[(\d{4}-\d{4})\]\s*$/) || [])[1];
   const remove = h('button', { class: 'btn bad small', onclick: e => {
@@ -1595,12 +1662,14 @@ function rtvSheet(d, info) {
       h('dt', {}, 'Card'), h('dd', {}, st.cards !== undefined ? `${st.cards}${st.found ? '' : ' (chưa đọc danh sách video)'}` : '—'),
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
       h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
-      h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id)),
+      h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id),
+      h('dt', {}, 'Khóa chủ'), h('dd', {}, !(s0.info || {}).ky ? 'App bản cũ: chưa kiểm chữ ký khóa chủ' : chuPv ? `🔑 Máy của chủ: ${[chuPv & 1 && T('nạp firmware không hỏi'), chuPv & 2 && T('xem màn hình không hỏi')].filter(Boolean).join(' · ')}` : 'Kiểm chữ ký khóa chủ · không phải máy của chủ')),
     s0.help_at && h('div', { class: 'card', style: 'border-color:var(--bad)' }, h('b', {}, `🆘 ${T('Người dùng xin hỗ trợ lúc')} ${hm(s0.help_at)}`),
       h('p', { class: 'small muted' }, d.guest ? 'App chưa được duyệt: so mã xác nhận rồi bấm Duyệt trước, sau đó mới xem màn hình được.' : 'Bấm "Xem màn hình" bên dưới: app bên đó hỏi người dùng Cho phép rồi mới hiện hình.')),
     d.online && !d.guest && h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: () => { close(); rdViewer(d); } }, '🖥 Xem & điều khiển màn hình'),
-      h('span', { class: 'small muted' }, d.path === 3 ? 'Đang nối qua Internet chậm, chưa có P2P: chưa xem được hình (chờ P2P hoặc mạng nội bộ).' : 'Người dùng phải bấm Cho phép; họ dừng được bất cứ lúc nào.')),
+      h('span', { class: 'small muted' }, d.path === 3 ? 'Đang nối qua Internet chậm, chưa có P2P: chưa xem được hình (chờ P2P hoặc mạng nội bộ).' : chuPv & 2 ? 'Máy của chủ: khi khóa chủ đang mở, xem không cần hỏi (thanh đỏ vẫn hiện, họ dừng được).' : 'Người dùng phải bấm Cho phép; họ dừng được bất cứ lúc nào.')),
+    chuCard,
     d.online && !d.guest && h('div', { style: 'display:grid;gap:8px' },
       field('Nhóm phát', h('div', { class: 'row' }, gsel, h('button', { class: 'btn small', onclick: e => cmd('group', +gsel.value, e.target) }, 'Phát nhóm này'))),
       clips.length > 0 && field('Video trong nhóm đang phát', h('div', { class: 'row' }, csel, h('button', { class: 'btn small', onclick: e => cmd('jump', +csel.value, e.target) }, 'Phát video này'))),
@@ -1614,11 +1683,12 @@ function rtvSheet(d, info) {
       field('Gửi video lên card', h('div', { class: 'row' }, vsel, vgrp, h('button', { class: 'btn small', disabled: !(info.video || []).length,
         onclick: e => busy(e.target, api('rtvideo.video', { id: d.id, file: vsel.value, group: +vgrp.value }).then(() => toast('Đã gửi: máy RT Videos tải về rồi nạp lên card'))).catch(() => {}) }, 'Gửi'))),
       field('Cập nhật firmware card (vùng cập nhật, golden giữ nguyên)', h('div', { style: 'display:grid;gap:6px' }, fsel,
-        h('label', { class: 'small' }, ask, ' Hỏi người ở máy RT Videos trước khi ghi'),
+        h('label', { class: 'small' }, ask, ' Hỏi người ở máy RT Videos trước khi ghi', h('span', { class: 'muted' }, T(' (bỏ hỏi chỉ có tác dụng trên máy của chủ, khi khóa chủ đang mở)'))),
         h('button', { class: 'btn bad small', disabled: !(info.fw || []).length, onclick: e => {
           if (!window.confirm(T(`Ghi firmware "${fsel.value}" vào mọi card của "${d.name}" rồi khởi động lại card?`))) return;
           busy(e.target, api('rtvideo.fw', { id: d.id, file: fsel.value, ask: ask.checked ? 1 : 0, reboot: 1 }).then(() => toast('Đã gửi bản cập nhật'))).catch(() => {});
         } }, '⬆ Cập nhật firmware')))),
+    d.online && !d.guest && rtvDiagBox(d),
     log.length > 0 && h('div', { class: 'small' }, h('b', {}, 'Kết quả gần đây'),
       log.map(l => h('div', { class: l.ok ? '' : 'muted' }, `${hm(l.t)} ${l.ok ? '✓' : '✗'} ${l.msg}`))),
     !d.guest && h('div', { class: 'row' }, remove)), []);
@@ -2515,6 +2585,40 @@ async function trashSheet() {
     h('p', { class: 'small muted' }, 'Dữ liệu bị xóa không mất: chỉ đánh dấu xóa trên mọi máy chủ và Google Drive. Khôi phục sẽ đồng bộ tới mọi máy.'), box));
   load();
 }
+// Khóa chủ trên USB (KE_HOACH_HO_TRO_TU_XA.md giai đoạn D): chỉ nằm trong RAM máy chủ, mở bằng mật khẩu qua HTTPS nội bộ.
+// Mở đến khi máy chủ khởi động lại hoặc bấm "Khóa lại". Sai 5 lần: khóa 15 phút.
+function chuBox() {
+  const body = h('div', { style: 'display:grid;gap:6px' }, h('span', { class: 'small muted' }, 'Đang tải…'));
+  const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Mật khẩu khóa chủ' });
+  const short = x => x ? x.slice(0, 16) + '…' : '';
+  const show = st => {
+    const rows = [];
+    rows.push(h('dl', { class: 'kv' },
+      h('dt', {}, 'USB'), h('dd', {}, st.co_usb ? `✅ đang cắm (${st.usb}) · khóa ${short(st.usb_pub)}` : '⚪ chưa cắm'),
+      h('dt', {}, 'Khóa chủ'), h('dd', {}, st.mo ? h('span', { style: 'color:green;font-weight:600' }, `🔓 Đang mở · ${short(st.pub)} · ${st.mo_boi} · ${hm(st.mo_luc)}`) : '🔒 Đang khóa')));
+    if (st.khoa_con_s) rows.push(h('div', { class: 'small', style: 'color:var(--bad)' }, `⚠ Sai mật khẩu nhiều lần: thử lại sau ${Math.ceil(st.khoa_con_s / 60)} phút`));
+    if (st.mo) {
+      rows.push(h('p', { class: 'small muted' }, 'Rút USB ra được. Khóa mất khi máy chủ tắt / khởi động lại hoặc bấm Khóa lại. Khi không cần ký lệnh, nên khóa lại.'));
+      rows.push(h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: e => busy(e.target, api('chu.lock', {}).then(x => { toast('Đã khóa lại'); show(x); })).catch(() => {}) }, '🔒 Khóa lại')));
+    } else if (!st.co_usb) {
+      rows.push(h('p', { class: 'small muted' }, 'Cần cắm USB khóa chủ (file chu.key) vào máy chủ này. Mỗi máy chủ (Windows, Pi) mở khóa riêng.'));
+    } else {
+      const go = e => {
+        const v = pw.value; pw.value = '';
+        if (!v) return;
+        busy(e.target, api('chu.unlock', { pw: v }).then(x => { toast('Đã mở khóa chủ'); show(x); })).catch(() => refresh());
+      };
+      pw.onkeydown = e => { if (e.key === 'Enter') go({ target: unl }); };
+      const unl = h('button', { class: 'btn', onclick: go }, '🔓 Mở khóa chủ');
+      rows.push(h('div', { class: 'row' }, pw, unl));
+      if (location.protocol !== 'https:') rows.push(h('div', { class: 'small', style: 'color:var(--bad)' }, '⚠ Chỉ mở khóa được trên trang https:// của máy chủ (mạng nội bộ hoặc Tailscale).'));
+    }
+    body.replaceChildren(...rows);
+  };
+  const refresh = () => api('chu.status', {}, true).then(show).catch(() => body.replaceChildren(h('span', { class: 'small muted' }, 'Máy chủ này chưa có tính năng khóa chủ.')));
+  setTimeout(refresh, 0);
+  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '🔑 Khóa chủ'), h('button', { class: 'btn ghost small', onclick: refresh }, '↻')), body);
+}
 async function vSystem(el) {
   const owner = isAdmin();
   const id = Conn.identity() || {};
@@ -2612,6 +2716,7 @@ async function vSystem(el) {
         field('Tên hệ thống', name),
         h('button', { class: 'btn ghost', onclick: () => api('settings.save', { spa_name: name.value.trim() }).then(() => { toast('Đã lưu'); if (S.welcome) S.welcome.spa_name = name.value.trim(); }).catch(() => {}) }, 'Lưu tên')));
     }
+    cards.push(chuBox());
     // Nhiều máy chủ + sao lưu Google Drive
     // Ghi chú tình trạng máy chủ tự báo (Pi: chạy bằng RAM / thẻ nhớ…; máy Windows: tự cập nhật). "!" đầu = cảnh báo đỏ
     const srvNote = n => n ? n.split('\n').filter(Boolean).map(l => h('div', { class: 'small', style: l.startsWith('!') ? 'color:var(--bad);font-weight:600' : 'color:var(--muted)' },
@@ -2638,6 +2743,7 @@ async function vSystem(el) {
               g.error && h('div', { style: 'color:var(--bad)' }, '⚠ ' + g.error)])),
         h('p', { class: 'small muted' }, 'Các máy chủ tự tìm nhau (cùng mạng nội bộ hoặc qua Internet) và đồng bộ liên tục. Một máy hỏng, máy còn lại vẫn phục vụ đầy đủ.'),
         h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: addServerSheet }, '➕ Thêm máy chủ'),
+          h('button', { class: 'btn ghost', onclick: lanSheet }, '🖧 Bật máy trong mạng'),
           S.me.role === 'sysadmin' && h('button', { class: 'btn ghost', onclick: trashSheet }, '🗑 Thùng rác (dữ liệu đã xóa)'))));
     }
   }
@@ -2719,6 +2825,86 @@ function addServerSheet() {
     if (!box.isConnected) { clearInterval(tm); if (isOpen) Conn.request('server.join_close', {}).catch(() => {}); return; }
     tick();
   }, 2000);
+}
+// Bật máy bất kỳ trong mạng nội bộ (Wake-on-LAN theo card mạng): máy chủ quét mạng -> chọn máy cần bật (lưu trên máy chủ này)
+// -> bấm Bật. Chỉ quét thấy máy ĐANG BẬT; máy đang tắt thì nhập tay MAC. Chờ máy chạy bằng cách hỏi lại địa chỉ đã thấy (lan.alive).
+function lanSheet() {
+  const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? T('vừa xong') : m < 60 ? T(`${m} phút trước`) : m < 2880 ? T(`${Math.round(m / 60)} giờ trước`) : T(`${Math.round(m / 1440)} ngày trước`); };
+  let book = [], found = null, online = new Set();
+  const bookEl = h('div', { style: 'display:grid;gap:8px' }), foundEl = h('div', { style: 'display:grid;gap:8px' });
+  const scanBtn = h('button', { class: 'btn' }, '🔍 Quét mạng'), scanSt = h('div', { class: 'small muted', role: 'status' });
+  const mName = h('input', { placeholder: T('Tên máy, ví dụ Máy in phòng kỹ thuật') }), mMac = h('input', { class: 'mono', placeholder: '1c:69:7a:0b:12:34', autocomplete: 'off' });
+  const addBtn = h('button', { class: 'btn ghost' }, '➕ Thêm');
+  const save = (mac, name, ip, remove) => api('lan.save', { mac, name, ip: ip || '', remove: !!remove }).then(r => { book = r.book; draw(); });
+  const wakeRow = x => {
+    const st = h('div', { class: 'small' }), btn = h('button', { class: 'btn ghost small' }, '⏻ Bật');
+    btn.onclick = async () => {
+      if (!window.confirm(T(`Gửi lệnh bật máy "${x.name || x.mac}"?`))) return;
+      btn.disabled = true;
+      try {
+        const r = await api('lan.wake', { mac: x.mac });
+        const t0 = Date.now();
+        let up = false;
+        while (!up && Date.now() - t0 < 240000 && st.isConnected) {
+          st.textContent = T(r.nets > 0 ? `Đã gửi lệnh. Đang chờ máy chạy… ${Math.round((Date.now() - t0) / 1000)} giây (máy bật thường mất 1–3 phút)`
+            : `Máy chủ này không gửi được, đã nhờ máy chủ khác gửi. Đang chờ… ${Math.round((Date.now() - t0) / 1000)} giây`);
+          if (!x.ip) break;                                     // chưa từng thấy địa chỉ: không kiểm tra được
+          await new Promise(res => setTimeout(res, 5000));
+          const a = await Conn.request('lan.alive', { mac: x.mac }, 15000).catch(() => null);
+          up = !!a && a.alive === 1;
+        }
+        if (!st.isConnected) return;
+        if (up) { online.add(x.mac); st.textContent = '🟢 ' + T('Máy đã chạy'); toast(`${x.name || x.mac} đã chạy`); }
+        else st.textContent = T(!x.ip ? 'Đã gửi lệnh bật. Máy này chưa từng được quét thấy nên không kiểm tra được đã chạy chưa.'
+          : 'Chưa thấy máy chạy sau 4 phút. Kiểm tra: máy có điện, cắm DÂY MẠNG cùng mạng với máy chủ, đã bật Wake-on-LAN trong BIOS và card mạng (Wi-Fi không bật được).');
+      } catch (e) { st.textContent = e.message; }
+      finally { btn.disabled = false; }
+    };
+    const ren = h('button', { class: 'btn ghost small' }, '✎'), del = h('button', { class: 'btn ghost small' }, '✕');
+    ren.title = T('Đổi tên'); del.title = T('Bỏ khỏi danh sách');
+    ren.onclick = () => { const n = window.prompt(T('Tên máy'), x.name || ''); if (n !== null) save(x.mac, n.trim(), '').catch(() => {}); };
+    del.onclick = () => { if (window.confirm(T(`Bỏ "${x.name || x.mac}" khỏi danh sách máy cần bật?`))) save(x.mac, '', '', true).catch(() => {}); };
+    const on = online.has(x.mac);
+    return h('div', { class: 'card', style: 'display:grid;gap:4px;margin:0' },
+      h('div', { class: 'row between' }, h('b', { style: 'overflow-wrap:anywhere' }, `${on ? '🟢' : '⚪'} ${x.name || T('(chưa đặt tên)')}`),
+        h('div', { class: 'row', style: 'gap:6px' }, btn, ren, del)),
+      h('div', { class: 'small muted mono' }, `${x.mac}${x.ip ? ' · ' + x.ip : ''}`),
+      h('div', { class: 'small muted' }, on ? T('Đang chạy (lần quét này)') : x.seen ? T('Thấy lần cuối ') + ago(x.seen) : T('Chưa quét thấy')), st);
+  };
+  function draw() {
+    bookEl.replaceChildren(...(book.length ? book.map(wakeRow) : [h('p', { class: 'small muted' }, 'Chưa có máy nào. Bấm "Quét mạng" khi các máy đang bật rồi chọn máy cần bật, hoặc nhập tay MAC bên dưới.')]));
+    if (!found) return;
+    const saved = new Set(book.map(x => x.mac));
+    foundEl.replaceChildren(h('b', {}, T(`Máy đang bật trong mạng (${found.found.length})`)),
+      ...found.found.map(f => {
+        const pick = h('button', { class: 'btn ghost small' }, saved.has(f.mac) ? '✓ Đã chọn' : '＋ Chọn để bật');
+        pick.disabled = saved.has(f.mac);
+        pick.onclick = () => {
+          const n = window.prompt(T('Đặt tên cho máy này'), f.name || f.server || f.ip);
+          if (n !== null) save(f.mac, n.trim() || f.ip, f.ip).catch(() => {});
+        };
+        return h('div', { class: 'card row between', style: 'margin:0;gap:8px' },
+          h('div', {}, h('div', {}, h('b', {}, f.name || f.ip), f.server ? h('span', { class: 'small muted' }, ' · ' + T('máy chủ LedFactory') + ' ' + f.server) : null),
+            h('div', { class: 'small muted mono' }, `${f.ip} · ${f.mac}`)), pick);
+      }));
+  }
+  scanBtn.onclick = () => {
+    scanSt.textContent = T('Đang quét mạng… (10–30 giây)');
+    busy(scanBtn, Conn.request('lan.scan', {}, 90000).then(r => {
+      found = r; book = r.book || book; online = new Set(r.found.map(f => f.mac));
+      scanSt.textContent = T(`Đã quét ${r.tried} địa chỉ (mạng của ${r.nets.join(', ') || '—'}), thấy ${r.found.length} máy đang bật.`);
+      draw();
+    }).catch(e => { scanSt.textContent = e.message || T('Quét không được'); }));
+  };
+  addBtn.onclick = () => busy(addBtn, save(mMac.value.trim(), mName.value.trim(), '').then(() => { mMac.value = ''; mName.value = ''; toast('Đã thêm'); }).catch(() => {}));
+  sheet('Bật máy trong mạng nội bộ', h('div', { style: 'display:grid;gap:12px' },
+    h('p', { class: 'small muted' }, 'Máy chủ gửi gói đánh thức (Wake-on-LAN) tới card mạng của máy cần bật. Máy đó phải cắm dây mạng, có điện, và đã bật Wake-on-LAN trong BIOS + card mạng. Không có cách nào biết trước máy nào bật được: hãy thử từng máy.'),
+    h('b', {}, T('Máy đã chọn để bật')), bookEl,
+    h('details', {}, h('summary', { class: 'small' }, T('Thêm tay (máy đang tắt, đã biết MAC)')),
+      h('div', { style: 'display:grid;gap:8px;margin-top:8px' }, field('Tên máy', mName), field('Địa chỉ card mạng (MAC)', mMac), addBtn)),
+    h('div', { class: 'row' }, scanBtn), scanSt, foundEl));
+  api('lan.list', {}, true).then(r => { book = r.book; draw(); }).catch(() => {});
+  draw();
 }
 // Bật 1 máy chủ đang tắt (Wake-on-LAN): máy chủ đang kết nối + các máy chủ khác gửi gói đánh thức, rồi chờ tới khi thấy
 // máy đó sống lại (tối đa 4 phút). Gói đánh thức không có trả lời nên chỉ biết kết quả khi máy chủ kia chạy.
