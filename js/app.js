@@ -2596,11 +2596,12 @@ function usbKeySection(op, name, file, use, pwHint) {
   const show = st => {
     const rows = [h('div', { style: 'font-weight:600;margin-top:4px' }, name)];
     rows.push(h('dl', { class: 'kv' },
-      h('dt', {}, 'USB'), h('dd', {}, st.co_usb ? (st.usb_sai ? `⚠ ${st.usb}: KHÔNG khớp khóa công khai trong firmware` : `✅ đang cắm (${st.usb}) · khóa ${short(st.usb_pub)}`) : `⚪ chưa cắm (${file})`),
+      h('dt', {}, 'USB'), h('dd', {}, st.co_usb ? (st.usb_sai ? `⚠ ${st.usb}: KHÔNG khớp ${op === 'ph' ? 'ky-cap-nhat.pub' : 'khóa công khai trong firmware'}` : `✅ đang cắm (${st.usb}) · khóa ${short(st.usb_pub)}`) : `⚪ chưa cắm (${file})`),
       h('dt', {}, 'Trạng thái'), h('dd', {}, st.mo ? h('span', { style: 'color:green;font-weight:600' }, `🔓 Đang mở · ${short(st.pub)} · ${st.mo_boi} · ${hm(st.mo_luc)}`) : '🔒 Đang khóa')));
     if (st.file_tran) rows.push(h('div', { class: 'small', style: 'color:var(--warn, #c80)' }, `⚠ Máy chủ còn file khóa KHÔNG mật khẩu (${st.file_tran}). Khi khóa USB chưa mở, Tạo mã vẫn dùng file này. Chỉ hủy file sau khi Tạo mã bằng USB chạy tốt.`));
     if (st.khoa_con_s) rows.push(h('div', { class: 'small', style: 'color:var(--bad)' }, `⚠ Sai mật khẩu nhiều lần: thử lại sau ${Math.ceil(st.khoa_con_s / 60)} phút`));
     if (st.mo) {
+      if (st.con_s) rows.push(h('div', { class: 'small' }, `⏱ Tự khóa sau ${Math.ceil(st.con_s / 60)} phút (hoặc ngay sau 1 lần ký).`));
       rows.push(h('p', { class: 'small muted' }, `Rút USB ra được. Khóa mất khi máy chủ tắt / khởi động lại hoặc bấm Khóa lại. ${use}`));
       rows.push(h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: e => busy(e.target, api(op + '.lock', {}).then(x => { toast('Đã khóa lại'); show(x); })).catch(() => {}) }, '🔒 Khóa lại')));
     } else if (!st.co_usb || st.usb_sai) {
@@ -2625,9 +2626,12 @@ function usbKeySection(op, name, file, use, pwHint) {
 function chuBox() {
   const a = usbKeySection('chu', 'Khóa chủ', 'chu.key', 'Khi không cần ký lệnh, nên khóa lại.', 'Mật khẩu khóa chủ');
   const b = usbKeySection('bq', 'Khóa bản quyền', 'banquyen.key', 'Trong lúc mở, thợ Tạo mã (mạch F103, card R712) được trên máy chủ này.', 'Mật khẩu khóa bản quyền');
-  const refresh = () => { a.refresh(); b.refresh(); };
-  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '🔑 Khóa chủ & khóa bản quyền'), h('button', { class: 'btn ghost small', onclick: refresh }, '↻')),
-    a.body, h('hr', { style: 'border:0;border-top:1px solid var(--line, #333);margin:8px 0' }), b.body);
+  // khóa ký phát hành (2026-12-20): phathanh.key, CHUNG mật khẩu khóa chủ; chỉ Quản lý; tự khóa sau 30 phút / sau 1 lần ký
+  const c = isAdmin() ? usbKeySection('ph', 'Khóa ký phát hành', 'phathanh.key', 'Trong lúc mở, phát hành bản máy chủ (phat_hanh.py) trên chính máy này ký được.', 'Mật khẩu khóa chủ (dùng chung)') : null;
+  const refresh = () => { a.refresh(); b.refresh(); if (c) c.refresh(); };
+  const hr = () => h('hr', { style: 'border:0;border-top:1px solid var(--line, #333);margin:8px 0' });
+  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '🔑 Khóa trên USB'), h('button', { class: 'btn ghost small', onclick: refresh }, '↻')),
+    a.body, hr(), b.body, c ? [hr(), c.body] : null);
 }
 async function vSystem(el) {
   const owner = isAdmin();
