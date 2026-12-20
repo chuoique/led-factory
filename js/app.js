@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.39';
+const APP_VERSION = 'LED Factory 0.40';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -639,7 +639,7 @@ function r712Card(canIssue, st, reload) {
   const HINT_HERE = 'Cắm dây mạng từ máy này vào cổng VÀO của card đầu tiên, bật nguồn card, tắt LED MPlayer, rồi bấm Đọc mã chip.';
   const HINT_SRV = 'Card cắm dây mạng vào máy chủ đã chọn (Pi: cổng mạng dây của Pi) – điện thoại ở đâu cũng đọc / ghi được.';
   const msg = h('p', { class: 'small muted' }, HINT_HERE);
-  const HINT_JTAG = 'Mạch nạp ESP32 cắm vào cổng JTAG của card (2 cổng như nhau, mạch nạp tự nhận R712 / Q1 / E120), máy này cùng Wi-Fi với mạch nạp. Card khởi động lại mỗi lần đọc / ghi (vài giây).';
+  const HINT_JTAG = 'Mạch nạp ESP32 cắm vào cổng JTAG của card (2 cổng như nhau, mạch nạp tự nhận R712 / Q1 / E120), máy này cùng Wi-Fi với mạch nạp, hoặc cắm dây USB rồi gõ cổng (vd COM11) vào ô địa chỉ mạch nạp. Card khởi động lại mỗi lần đọc / ghi (vài giây).';
   // kích hoạt qua JTAG (RT Videos ↔ mạch nạp ESP32), 2026-12-20: mạch nạp tự dò chip ở cả 2 cổng
   const JT = '@jtag';
   // 2026-12-20: điện thoại bắt Wi-Fi riêng của mạch nạp (https://192.168.4.1, chứng chỉ ký bằng chứng chỉ gốc LED Factory),
@@ -668,9 +668,9 @@ function r712Card(canIssue, st, reload) {
   // 2026-12-20: máy RT Videos (qua máy chủ): "@rtv:<id>" – đọc / ký / nạp qua mạch nạp ESP32 cùng mạng với máy đó
   const RV = '@rtv:';
   const isRv = () => src.value.startsWith(RV);
-  const HINT_RV = 'Lệnh đi qua máy chủ tới RT Videos ở máy đã chọn; RT Videos gọi mạch nạp ESP32 cùng mạng với máy đó (địa chỉ để trống = địa chỉ máy đó dùng lần trước). Nạp firmware cần khóa bản quyền trên máy chủ đang mở.';
+  const HINT_RV = 'Lệnh đi qua máy chủ tới RT Videos ở máy đã chọn; RT Videos gọi mạch nạp ESP32 cùng mạng với máy đó (địa chỉ: IP Wi-Fi như 192.168.1.11, hoặc cổng USB như COM11; để trống = địa chỉ máy đó dùng lần trước). Nạp firmware cần khóa bản quyền trên máy chủ đang mở.';
   const rvEsp = h('input', { value: (() => { try { return localStorage.getItem('lf-rtv-esp') || ''; } catch (e) { return ''; } })(),
-    placeholder: T('để trống = lần trước'), style: 'width:9em', 'aria-label': 'Địa chỉ mạch nạp ở máy đó' });
+    placeholder: T('IP / COM11 / để trống'), style: 'width:11em', 'aria-label': 'Địa chỉ mạch nạp ở máy đó' });
   rvEsp.onchange = () => { try { localStorage.setItem('lf-rtv-esp', rvEsp.value.trim()); } catch (e) {} };
   const rvRow = h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Địa chỉ mạch nạp ở máy đó')), rvEsp);
   const rvCall = async (args, ms) => {
