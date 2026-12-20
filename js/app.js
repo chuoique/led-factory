@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.41';
+const APP_VERSION = 'LED Factory 0.42';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -2870,25 +2870,31 @@ function chuBox() {
   return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '🔑 Khóa trên USB'), h('button', { class: 'btn ghost small', onclick: refresh }, '↻')),
     a.body, hr(), b.body, c ? [hr(), c.body] : null);
 }
+// 2026-12-21 (anh: "chọn luôn máy chủ muốn kết nối", cả qua Internet; "Tất cả" = tự động như cũ)
+function srvPickCard() {
+  const list = Conn.servers(), pref = Conn.srvPref();
+  const cur = list.find(x => x.cur);
+  const sel = h('select', { 'aria-label': 'Máy chủ kết nối' }, h('option', { value: '' }, T('Tất cả (tự động như cũ)')),
+    ...list.map(x => h('option', { value: x.id, selected: x.id === pref }, x.name + (x.cur ? ' ' + T('(đang dùng)') : ''))));
+  if (pref && !list.some(x => x.id === pref)) sel.append(h('option', { value: pref, selected: true }, pref));
+  sel.onchange = async () => {
+    await Conn.setServer(sel.value);
+    const x = list.find(y => y.id === sel.value);
+    toast(sel.value ? T('Đang chuyển sang') + ' ' + (x ? x.name : sel.value) + '…' : T('Tự động chọn máy chủ như cũ'));
+    setTimeout(() => go('system'), 2500);
+  };
+  return h('div', { class: 'card' }, h('h2', {}, T('Máy chủ kết nối')),
+    h('div', { class: 'row' }, sel),
+    h('p', { class: 'small muted' }, (cur ? T('Đang dùng') + ': ' + cur.name + ' · ' : '') +
+      (location.protocol === 'http:' ? T('Trang mở thẳng từ máy chủ nên trong xưởng luôn dùng máy đó; lựa chọn áp dụng khi đi qua Internet.')
+        : T('Ở xưởng nối thẳng máy đã chọn; ở ngoài đi qua Internet tới đúng máy đó. Máy đó tắt thì máy chủ còn lại trả lời thay.'))),
+    !list.length && h('p', { class: 'small muted' }, T('Danh sách hiện sau lần chào kế tiếp của máy chủ (máy chủ cần bản mới).')));
+}
 async function vSystem(el) {
   const owner = isAdmin();
   const id = Conn.identity() || {};
   const lanIn = h('input', { placeholder: '192.168.1.125', inputmode: 'decimal' });
   const knownLan = (Conn.diag().lanAddrs || []);
-  // 2026-12-21: chọn máy chủ dùng ưu tiên khi ở xưởng (mặc định: máy trả lời nhanh nhất – hay là Pi)
-  const lanPrefRow = list => {
-    if (location.protocol === 'http:') return h('p', { class: 'small muted' }, T('Trang đang mở thẳng từ máy chủ') + ' ' + location.hostname + ': ' + T('luôn dùng máy chủ đó.'));
-    const names = Conn.lanNames(), cur = Conn.diag().lanHost || '';
-    const sel = h('select', { 'aria-label': 'Máy chủ ưu tiên' }, h('option', { value: '' }, T('Tự chọn (máy trả lời nhanh nhất)')),
-      ...list.map(ip => h('option', { value: ip, selected: ip === Conn.lanPref() }, (names[ip] ? names[ip] + ' – ' : '') + ip + (ip === cur ? ' ' + T('(đang dùng)') : ''))));
-    sel.onchange = async () => {
-      const ip = sel.value;
-      const ok = await Conn.setLanPref(ip);
-      toast(!ip ? T('Tự chọn máy chủ') : ok ? T('Đã chuyển sang') + ' ' + (names[ip] || ip) : T('Không nối được') + ' ' + ip + ' – ' + T('vẫn dùng máy cũ, lần sau sẽ thử máy này trước'), !ok);
-      setTimeout(() => go('system'), 1500);
-    };
-    return h('div', { class: 'row' }, h('span', { class: 'small' }, T('Máy chủ ưu tiên')), sel);
-  };
   const ua = navigator.userAgent;
   const isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const isAndroid = /Android/.test(ua), isWin = /Windows/.test(ua), isMac = /Macintosh/.test(ua) && !isIOS;
@@ -2928,7 +2934,6 @@ async function vSystem(el) {
       isWin && helperCard()),
     h('details', { class: 'card' }, h('summary', {}, T('Mạng nội bộ')),
       h('p', { class: 'small muted' }, knownLan.length ? `Địa chỉ đã biết: ${knownLan.join(', ')}` : 'Chưa biết địa chỉ máy chủ nội bộ.'),
-      lanPrefRow(knownLan),
       h('div', { class: 'row' }, h('div', { class: 'grow' }, lanIn), h('button', { class: 'btn ghost small', onclick: () => { if (Conn.addLan(lanIn.value.trim())) { toast('Đã thêm'); go('system'); } else toast('Địa chỉ nội bộ dạng 192.168.x.x', true); } }, 'Thêm'),
         h('button', { class: 'btn ghost small', onclick: () => { Conn.findLan(); toast('Đang tìm…'); } }, 'Tìm ngay')),
       h('p', { class: 'small muted' }, 'Lần đầu dùng mạng nội bộ, mỗi máy cần cài chứng chỉ của hệ thống một lần (tại xưởng, cùng mạng với máy chủ). Chưa cài thì app vẫn chạy qua Internet.'),
@@ -2944,6 +2949,7 @@ async function vSystem(el) {
   const langSel = h('select', { onchange: e => { I18N.set(e.target.value); screenMain(); } },
     h('option', { value: 'vi', selected: I18N.lang === 'vi' }, 'Tiếng Việt'), h('option', { value: 'en', selected: I18N.lang === 'en' }, 'English'));
   const cards = [
+    srvPickCard(),
     h('div', { class: 'card' }, h('h2', {}, 'Tài khoản'),
       h('dl', { class: 'kv' }, h('dt', {}, 'Người dùng'), h('dd', {}, `${S.me.display_name} (${S.me.username})`), h('dt', {}, 'Vai trò'), h('dd', {}, ROLE[S.me.role]),
         h('dt', {}, 'Máy này'), h('dd', {}, `${(S.welcome || {}).dev_name || ''} · ${id.dev || ''}`)),
