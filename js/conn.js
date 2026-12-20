@@ -215,6 +215,7 @@ function onMsg(m, via) {
     if (Array.isArray(m.vpn)) ident.vpn = m.vpn.filter(a => /^100\./.test(a));
     if (m.lanHttp) ident.http = m.lanHttp; if (m.lanHttps) ident.https = m.lanHttps;
     ident.spa_name = m.spa_name; ident.server_id = m.server_id; store.set('lf-id', ident);
+    if (via === 'lan' && lan.host && m.server_name) { const nm = store.get('lf-lan-names', {}); if (nm[lan.host] !== m.server_name) { nm[lan.host] = m.server_name; store.set('lf-lan-names', nm); } }
     if (!firstWelcome) firstWelcome = Math.round(performance.now() - tStart);
     if (via === 'lan') {
       lan.welcomed = true; lan.lastPong = performance.now();
@@ -354,12 +355,19 @@ function adoptLAN(ws, host, isVpn) {
   setTimeout(() => { if (lan.ws === ws && !lan.welcomed) { log(`Nội bộ ${host}: không có lời chào, bỏ`); try { ws.close(); } catch {} } }, 3000);
   changed();
 }
+// máy chủ ưu tiên (2026-12-21, anh: "đang vào máy chủ Pi, chuyển máy chủ khác"): thử nó trước, không được mới đua các máy còn lại
+const lanPref = () => HTTP_PAGE ? '' : store.get('lf-lan-pref', '');
 async function probeKnown() {
   if (lan.probing || lanReal() || lan.cut) return false;
   const addrs = lanAddrs();
   if (!addrs.length) return false;
   lan.probing = true; lan.lastProbe = performance.now();
   if (!lan.up) lan.state = `đang thử ${addrs.join(', ')}…`;
+  const pref = lanPref();
+  if (pref && addrs.includes(pref)) {
+    const ws = await tryWS(lanUrl(pref), 2500);
+    if (ws) { lan.probing = false; log(`Nội bộ: máy chủ ưu tiên ${pref}`); adoptLAN(ws, pref); return true; }
+  }
   const found = await new Promise(res => {
     let left = addrs.length, won = false;
     for (const ip of addrs) tryWS(lanUrl(ip), 2500).then(ws => {
@@ -689,7 +697,7 @@ function forget() { stop(); ident = null; devKey = null; store.del('lf-id'); }
 function diag() {
   const p = path();
   return {
-    path: p, switches, firstWelcome,
+    path: p, switches, firstWelcome, lanHost: lanOk() ? lan.host : '',
     pathName: p === 'lan' ? 'Mạng nội bộ' : p === 'p2p' ? 'P2P trực tiếp' : p === 'vpn' ? 'Tailscale (VPN)' : p ? `Kênh ${active.name}` : 'Chưa kết nối',
     rtt: p === 'lan' ? median(lan.rtts) : p === 'p2p' ? median(p2p.rtts) : p ? median(active.rtts) : null,
     detail: p === 'lan' ? `thẳng tới PC ${lan.host}, không qua Internet` : p === 'vpn' ? `qua VPN Tailscale tới ${lan.host} (P2P không đục lỗ được)` : p === 'p2p' ? p2p.pair : p ? 'qua máy chuyển tiếp công cộng, đã mã hóa' : '',
@@ -736,6 +744,20 @@ return {
   on, pair, cancelPair, start, stop, forget, request, diag,
   identity: () => ident, hasIdentity: () => !!ident,
   addLan(ip) { if (!isPrivate(ip)) return false; const m = store.get('lf-lan-manual', []); if (!m.includes(ip)) m.unshift(ip); store.set('lf-lan-manual', m.slice(0, 4)); lan.lastProbe = 0; return true; },
+  lanPref,
+  lanNames() { return store.get('lf-lan-names', {}); },
+  // chọn máy chủ ưu tiên ('' = tự chọn máy trả lời nhanh nhất); đang nối máy khác -> nối sang ngay. Trả true nếu đã dùng máy đó
+  async setLanPref(ip) {
+    store.set('lf-lan-pref', ip || '');
+    if (!ip || HTTP_PAGE || (lanOk() && lan.host === ip)) return true;
+    const ws = await tryWS(lanUrl(ip), 3000);
+    if (!ws) return false;
+    const old = lan.ws;
+    if (old) { lan.ws = null; lan.up = false; lan.welcomed = false; old.onclose = null; try { old.close(); } catch {} }
+    log(`Nội bộ: chuyển sang máy chủ ${ip}`);
+    adoptLAN(ws, ip);
+    return true;
+  },
   findLan() { lan.lastProbe = 0; probeKnown().then(f => { if (!f) scanSubnets(); }); },
   cutLan() { lan.cut = !lan.cut; if (lan.cut) { if (lan.ws) try { lan.ws.close(); } catch {} ensureInternet('cắt thử nội bộ'); } else lan.lastProbe = 0; changed(); },
   cutP2P() { if (p2pOpen()) failP2P('thử cắt'); },
