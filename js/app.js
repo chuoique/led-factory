@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.35';
+const APP_VERSION = 'LED Factory 0.36';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -536,50 +536,214 @@ function r712SyncLine(c) {
 // Đọc / ghi card: qua Trợ giúp trên máy đang mở app, hoặc qua một máy chủ có card cắm dây mạng (Pi: thẳng cổng mạng;
 // PC chủ: Trợ giúp trên PC đó). Lựa chọn nhớ trên thiết bị này.
 let r712Src = (() => { try { return localStorage.getItem('lf-r712-src') || ''; } catch (e) { return ''; } })();
+// loại card: r712 (R712 / Q1-Pro, ký "R712"+DNA) hoặc e120 (ký "E120"+DNA). Nhớ trên thiết bị này.
+let r712Kind = (() => { try { return localStorage.getItem('lf-r712-kind') || 'r712'; } catch (e) { return 'r712'; } })();
+// GHI FIRMWARE 0 qua mạch nạp ESP32 (JTAG): máy chủ cấp phiếu ký bằng khóa bản quyền (chỉ khi khóa đang mở),
+// Trợ giúp LED Factory trên máy này kiểm phiếu rồi điều khiển mạch nạp (mạch nạp giữ sẵn file: trùng thì ghi luôn).
+const FW0_SLOTS = { r712: [['r712', 'R712 – firmware gốc (flash 0)'], ['r712_upd', 'R712 – bản update (0x200000)']], q1: [['q1', 'Q1-Pro – firmware gốc (flash 0)'], ['q1_upd', 'Q1-Pro – bản update (0x200000)']],
+  e120: [['e120_2', 'E120 – golden (0x200000)'], ['e120_0', 'E120 – bản chạy (flash 0)']] };
+let fw0Esp = (() => { try { return localStorage.getItem('lf-fw0-esp') || '192.168.1.11'; } catch (e) { return '192.168.1.11'; } })();
+function fw0Box(canIssue) {
+  const msg = h('p', { class: 'small muted' }, T('Cắm mạch nạp ESP32 vào cổng JTAG của card (cổng 0: R712 / Q1, cổng 1: E120), máy này cùng Wi-Fi với mạch nạp.'));
+  const say = (ok, t) => { msg.className = 'small'; msg.style.color = ok == null ? 'var(--muted)' : `var(--${ok ? 'ok' : 'bad'})`; msg.textContent = t; };
+  const typ = h('select', { 'aria-label': 'Loại card' }, h('option', { value: 'r712' }, 'R712'), h('option', { value: 'q1' }, 'Q1-Pro'), h('option', { value: 'e120' }, 'E120'));
+  typ.value = localStorage.getItem('lf-fw0-typ') || 'r712';
+  const esp = h('input', { value: fw0Esp, style: 'width:9em', 'aria-label': 'Địa chỉ mạch nạp' });
+  esp.onchange = () => { fw0Esp = esp.value.trim(); try { localStorage.setItem('lf-fw0-esp', fw0Esp); } catch (e) {} };
+  const tat = h('input', { type: 'checkbox', checked: true });
+  const files = h('div', { class: 'small muted' });
+  const btns = h('div', { class: 'row' });
+  let lib = null;
+  const draw = () => {
+    try { localStorage.setItem('lf-fw0-typ', typ.value); } catch (e) {}
+    const sl = FW0_SLOTS[typ.value];
+    files.textContent = !lib ? '' : sl.map(([k, l]) => { const f = (lib.slots || []).find(x => x.slot === k) || {};
+      return `${l}: ${f.name ? f.name + ' (' + Math.round(f.size / 1024) + ' KB)' : (f.why || T('chưa có file'))}`; }).join(' · ');
+    btns.replaceChildren(...sl.map(([k, l]) => {
+      const b = h('button', { class: 'btn' }, '⚡ ' + T('Ghi') + ' ' + l);
+      const f = lib && (lib.slots || []).find(x => x.slot === k);
+      b.disabled = !canIssue || !lib || !lib.bq_open || !f || !f.name;
+      b.onclick = () => busy(b, run(k, l));
+      return b;
+    }));
+    if (lib && !lib.bq_open) say(false, T('Khóa bản quyền trên máy chủ đang ĐÓNG: chủ mở khóa (Hệ thống → 🔑 Khóa trên USB) thì mới ghi firmware 0 được.'));
+  };
+  const load = () => api('fw0.list', {}, true).then(j => { lib = j; draw(); }).catch(e => say(false, e.message));
+  typ.onchange = draw;
+  const run = async (slot, label) => {
+    if (!confirm(T('Ghi') + ' ' + label + ' ' + T('vào card qua JTAG? Firmware cũ ở vùng đó bị thay.'))) return;
+    say(null, T('Xin phiếu ghi từ máy chủ…'));
+    const t = await api('fw0.ticket', { slot, data: 1 });
+    say(null, T('Gửi cho Trợ giúp LED Factory…'));
+    const j = await helperCall('/fw0', { p: t.p, sig: t.sig, data: t.data, esp: esp.value.trim(), tat: tat.checked ? 1 : 0 }, 60000);
+    if (!j.ok) throw new Error(j.why || T('Trợ giúp từ chối'));
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const s = await helperCall('/fw0', null, 8000);
+      say(s.busy ? null : s.ok === 1, s.step || '');
+      if (!s.busy) { if (s.ok === 1) toast(T('Đã ghi firmware 0: ') + t.name); return; }
+    }
+  };
+  load();
+  return h('div', {}, h('h3', {}, T('Ghi firmware 0 qua JTAG (mạch nạp ESP32)')),
+    h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Loại card')), typ, h('span', { class: 'small muted' }, T('Mạch nạp')), esp,
+      h('label', { class: 'small' }, tat, ' ' + T('tắt tự nạp RAM của mạch nạp (card chạy flash)')),
+      h('button', { class: 'btn ghost small', title: T('Tải lại'), onclick: load }, '🔄')),
+    files, btns, msg);
+}
+// Lệnh từ xa (2026-12-20): máy chủ gửi phiếu ghi firmware 0 cho RT Videos ở máy thợ; RT Videos tải file, kiểm chữ ký rồi điều
+// khiển mạch nạp ESP32 cùng mạng với máy đó. Kết quả về "Kết quả gần đây" (fw0_res).
+function rtvFw0Box(d) {
+  const msg = h('p', { class: 'small muted' }, T('Mạch nạp ESP32 phải cùng mạng với máy RT Videos này và đã cắm vào cổng JTAG của card (cổng 0: R712 / Q1, cổng 1: E120). Không hỏi người ở máy, chỉ báo cho họ.'));
+  const say = (ok, t) => { msg.className = 'small'; msg.style.color = ok == null ? 'var(--muted)' : `var(--${ok ? 'ok' : 'bad'})`; msg.textContent = t; };
+  const sel = h('select', { 'aria-label': 'Firmware 0' });
+  const esp = h('input', { placeholder: T('để trống = địa chỉ máy đó dùng lần trước'), style: 'width:16em', 'aria-label': 'Địa chỉ mạch nạp' });
+  const tat = h('input', { type: 'checkbox', checked: true });
+  const go_ = h('button', { class: 'btn bad small', disabled: true }, '⚡ ' + T('Ghi firmware 0'));
+  let lib = null;
+  const draw = () => {
+    const all = [].concat(...Object.values(FW0_SLOTS));
+    sel.replaceChildren(...all.map(([k, l]) => { const f = (lib.slots || []).find(x => x.slot === k) || {};
+      return h('option', { value: k, disabled: !f.name }, `${l}: ${f.name ? f.name + ' (' + Math.round(f.size / 1024) + ' KB)' : (f.why || T('chưa có file'))}`); }));
+    const first = all.find(([k]) => ((lib.slots || []).find(x => x.slot === k) || {}).name);
+    if (first) sel.value = first[0];
+    go_.disabled = !lib.bq_open || !first;
+    if (!lib.bq_open) say(false, T('Khóa bản quyền trên máy chủ đang ĐÓNG: mở khóa (Hệ thống → 🔑 Khóa trên USB) thì mới ghi được.'));
+  };
+  api('fw0.list', {}, true).then(j => { lib = j; draw(); }).catch(e => say(false, e.message));
+  go_.onclick = () => {
+    const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : sel.value;
+    if (!window.confirm(T(`Ghi "${label}" vào card ở máy "${d.name}" qua JTAG? Firmware cũ ở vùng đó bị thay.`))) return;
+    const last = async () => { const j = await api('rtvideo.list', {}, true).catch(() => null);
+      const me = j && (j.apps || []).find(x => x.id === d.id);
+      return ((me && (me.state || {}).log) || []).filter(x => x.type === 'fw0').sort((a, b) => b.t - a.t)[0]; };
+    busy(go_, (async () => {
+      const t0 = ((await last()) || { t: 0 }).t;     // giờ máy chủ: chỉ nhận kết quả mới hơn lần trước
+      const r = await api('rtvideo.fw0', { id: d.id, slot: sel.value, esp: esp.value.trim(), tat: tat.checked ? 1 : 0 });
+      say(null, T('Đã gửi lệnh, chờ máy RT Videos tải file và ghi (thường 20–60 giây)…'));
+      for (let i = 0; i < 200; i++) {
+        await new Promise(res => setTimeout(res, 3000));
+        const l = await last();
+        if (l && l.t <= t0) continue;
+        if (l) { say(!!l.ok, l.msg); if (l.ok) toast(T('Đã ghi firmware 0')); return; }
+      }
+      say(false, T('Quá 10 phút chưa thấy kết quả – xem nhật ký máy RT Videos (rid ') + r.rid + ')');
+    })()).catch(e => say(false, e.message));
+  };
+  return field('Ghi firmware 0 qua JTAG (mạch nạp ESP32 ở máy này)', h('div', { style: 'display:grid;gap:6px' }, sel,
+    h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Mạch nạp')), esp),
+    h('label', { class: 'small' }, tat, ' ' + T('tắt tự nạp RAM của mạch nạp (card chạy flash)')),
+    go_, msg));
+}
 function r712Card(canIssue, st, reload) {
   const HINT_HERE = 'Cắm dây mạng từ máy này vào cổng VÀO của card đầu tiên, bật nguồn card, tắt LED MPlayer, rồi bấm Đọc mã chip.';
   const HINT_SRV = 'Card cắm dây mạng vào máy chủ đã chọn (Pi: cổng mạng dây của Pi) – điện thoại ở đâu cũng đọc / ghi được.';
   const msg = h('p', { class: 'small muted' }, HINT_HERE);
-  const src = h('select', { 'aria-label': 'Đọc card qua' }, h('option', { value: '' }, T('Máy đang mở app (Trợ giúp LED Factory)')));
-  const hint = () => { msg.className = 'small muted'; msg.style.color = ''; msg.textContent = T(src.value ? HINT_SRV : HINT_HERE); };
+  const HINT_JTAG = 'Mạch nạp ESP32 cắm vào cổng JTAG của card (2 cổng như nhau, mạch nạp tự nhận R712 / Q1 / E120), máy này cùng Wi-Fi với mạch nạp. Card khởi động lại mỗi lần đọc / ghi (vài giây).';
+  // kích hoạt qua JTAG (RT Videos ↔ mạch nạp ESP32), 2026-12-20: mạch nạp tự dò chip ở cả 2 cổng
+  const JT = '@jtag';
+  // 2026-12-20: điện thoại bắt Wi-Fi riêng của mạch nạp (https://192.168.4.1, chứng chỉ ký bằng chứng chỉ gốc LED Factory),
+  // xin mã từ máy chủ qua 4G rồi gọi thẳng mạch nạp – dùng ngoài hiện trường, không cần máy tính.
+  const AP = '@espap';
+  const HINT_AP = 'Điện thoại bắt Wi-Fi của mạch nạp (không có Internet – iPhone tự đi Internet qua 4G). Cần cài & bật tin cậy chứng chỉ gốc LED Factory trên điện thoại. Mạch nạp tự nhận R712 / Q1 / E120 ở 2 cổng JTAG.';
+  const apAddr = h('input', { value: (() => { try { return localStorage.getItem('lf-espap') || '192.168.4.1'; } catch (e) { return '192.168.4.1'; } })(),
+    style: 'width:9em', 'aria-label': 'Địa chỉ mạch nạp' });
+  apAddr.onchange = () => { try { localStorage.setItem('lf-espap', apAddr.value.trim()); } catch (e) {} };
+  const apRow = h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Địa chỉ mạch nạp')), apAddr);
+  const src = h('select', { 'aria-label': 'Đọc card qua' }, h('option', { value: '' }, T('Máy đang mở app (Trợ giúp LED Factory)')),
+    h('option', { value: JT }, T('Mạch nạp ESP32 qua JTAG (máy này)')),
+    h('option', { value: AP }, T('Mạch nạp ESP32 – Wi-Fi riêng (điện thoại)')));
+  const hint = () => { msg.className = 'small muted'; msg.style.color = ''; apRow.style.display = src.value === AP ? '' : 'none';
+    msg.textContent = T(src.value === AP ? HINT_AP : src.value === JT ? HINT_JTAG : src.value ? HINT_SRV : HINT_HERE); };
   src.addEventListener('change', () => { r712Src = src.value; try { localStorage.setItem('lf-r712-src', r712Src); } catch (e) {} found = []; draw(); hint(); });
+  const apCall = async (path, method, ms) => {
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), ms);
+    try {
+      const r = await fetch('https://' + apAddr.value.trim() + path, { method, cache: 'no-store', signal: ctl.signal });
+      return await r.json();
+    } catch (e) {
+      throw new Error(T('Không gọi được mạch nạp ở https://') + apAddr.value.trim() + T(' – điện thoại đã bắt Wi-Fi của mạch nạp chưa? Chứng chỉ gốc LED Factory đã cài và bật tin cậy chưa?'));
+    } finally { clearTimeout(tm); }
+  };
+  const LIC_PUB = 'd99046b8843ee3cac0a12dbc526f875a1c3d240c93f39bcc098ae9cb14c9d8b0';
+  const hexU8 = x => Uint8Array.from((x.match(/../g) || []).map(b => parseInt(b, 16)));
+  const edOk = async (sigHex, m) => {      // Ed25519 trong trình duyệt (Safari 17+, Chrome 113+); không có → null
+    try {
+      const k = await crypto.subtle.importKey('raw', hexU8(LIC_PUB), { name: 'Ed25519' }, false, ['verify']);
+      return await crypto.subtle.verify({ name: 'Ed25519' }, k, hexU8(sigHex), new TextEncoder().encode(m));
+    } catch (e) { return null; }
+  };
+  const apScan = async () => {
+    const j = await apCall('/lic/doc', 'GET', 70000);
+    if (!j.ok) return { ok: false, why: j.res || T('Mạch nạp không thấy card') };
+    const cards = [];
+    for (const c of j.cards || []) {
+      const rec = String(c.rec || '');
+      let lic = false;
+      if (c.ok && rec.startsWith('4C494332')) {
+        const v = await edOk(rec.slice(8, 136), (c.kind === 'E120' ? 'E120' : 'R712') + c.dna);
+        lic = v === null ? 'unk' : v;
+      }
+      cards.push({ id: c.port, port: c.port, kind: c.kind, dna: c.dna, same: !!c.same, licensed: lic === true, recUnk: lic === 'unk', res: c.res });
+    }
+    return { ok: true, cards, adapter: T('mạch nạp ESP32 (Wi-Fi riêng)') };
+  };
   const loadSrc = () => api('r712.where', {}, true).then(list => {
-    src.replaceChildren(src.options[0], ...(Array.isArray(list) ? list : []).map(m => h('option', { value: m.id, selected: m.id === r712Src },
+    src.replaceChildren(src.options[0], src.options[1], src.options[2], ...(Array.isArray(list) ? list : []).map(m => h('option', { value: m.id, selected: m.id === r712Src },
       T('Máy chủ') + ': ' + m.name + (m.link === false ? ' ' + T('(cổng mạng dây chưa cắm)') : ''))));
     src.value = r712Src; if (src.value !== r712Src) src.value = '';
     hint();
   }).catch(() => {});
+  src.value = r712Src; if (src.value !== r712Src) src.value = '';
+  hint();
   loadSrc();
-  const scan = () => src.value ? Conn.request('r712.scan', { srv: src.value }, 60000) : helperCall('/r712', null, 20000);
+  const scan = () => src.value === AP ? apScan() : src.value === JT ? helperCall('/jtag', { esp: fw0Esp }, 70000)
+    : src.value ? Conn.request('r712.scan', { srv: src.value }, 60000) : helperCall('/r712', null, 20000);
   const write = async (dna, key) => {
+    if (src.value === AP) {
+      const c = found.find(x => x.dna === dna) || {};
+      const j = await apCall(`/lic/ghi?port=${c.port}&dna=${dna}&key=${key}`, 'POST', 60000);
+      if (!j || !j.ok) throw new Error((j && j.res) || T('Ghi mã thất bại'));
+      return c.port;
+    }
+    if (src.value === JT) {
+      const c = found.find(x => x.dna === dna) || {};
+      const j = await helperCall('/jtag/key', { esp: fw0Esp, port: c.port, dna, id: key }, 45000);
+      if (!j || !j.ok) throw new Error((j && j.why) || T('Ghi mã thất bại'));
+      return j.card;
+    }
     if (!src.value) return r712Write(dna, key);
     const j = await Conn.request('r712.write', { srv: src.value, dna, id: key }, 100000);
     if (!j || !j.ok) throw new Error((j && j.why) || T('Ghi mã thất bại'));
     return j.card;
   };
+  const kind = h('select', { 'aria-label': 'Loại card để ký mã' }, h('option', { value: 'r712' }, 'R712 / Q1-Pro'), h('option', { value: 'e120' }, 'E120'));
+  kind.value = r712Kind;
+  kind.onchange = () => { r712Kind = kind.value; try { localStorage.setItem('lf-r712-kind', r712Kind); } catch (e) {} };
   const box = h('div', { class: 'list' });
   const say = (ok, text) => { msg.className = 'small'; msg.style.color = `var(--${ok ? 'ok' : 'bad'})`; msg.textContent = text; };
   let found = [];
   const issue = async (c, rowMsg, b) => {
-    const r = await api('keys.issue', { uid: c.dna, ...keyCtx });
+    const r = await api('keys.issue', { uid: c.dna, kind: src.value === JT || src.value === AP ? (c.kind === 'E120' ? 'e120' : 'r712') : kind.value, ...keyCtx });
     const key = (String(r.line).match(/[0-9A-Fa-f]{128}/) || [''])[0];
     if (!key) throw new Error(T('Máy chủ không trả mã'));
     rowMsg.style.color = 'var(--muted)'; rowMsg.textContent = T('Đang ghi, card kiểm mã vài giây…');
     const cid = await write(c.dna, key);
     c.licensed = true;
-    rowMsg.style.color = 'var(--ok)'; rowMsg.textContent = T('✓ Card số ') + cid + T(' đã kích hoạt');
+    rowMsg.style.color = 'var(--ok)'; rowMsg.textContent = c.kind ? '✓ ' + T('Cổng') + ' ' + c.port + ' · ' + c.kind + ' ' + T('đã kích hoạt') : T('✓ Card số ') + cid + T(' đã kích hoạt');
     if (b) { b.textContent = T('✓ Đã kích hoạt'); b.disabled = true; }
     reload();
   };
   const draw = () => box.replaceChildren(...(found.length ? found.map(c => {
-    const rowMsg = h('div', { class: 's' }, !c.same ? T('Đọc mã chip không ổn định – không cấp mã') : c.licensed ? T('Đã kích hoạt') : T('CHƯA kích hoạt (khung đỏ)'));
+    const rowMsg = h('div', { class: 's' }, !c.same ? T('Đọc mã chip không ổn định – không cấp mã') : c.licensed ? T('Đã kích hoạt') :
+      c.recUnk ? T('Có mã trên card (trình duyệt này không kiểm được chữ ký)') : c.bit0 ? T('CHƯA kích hoạt – JTAG không đọc được bit cuối mã chip R712: đọc card này qua mạng (RT Videos) một lần để cấp mã') : T('CHƯA kích hoạt (khung đỏ)'));
     rowMsg.style.color = `var(--${!c.same ? 'bad' : c.licensed ? 'ok' : 'bad'})`;
     const b = h('button', { class: 'btn small' + (c.licensed ? ' ghost' : '') }, c.licensed ? 'Cấp lại & ghi' : 'Cấp & ghi mã');
-    b.disabled = !canIssue || !st.ready || !c.same;
+    b.disabled = !canIssue || !st.ready || !c.same || (c.bit0 && !c.licensed);
     b.onclick = e => { e.stopPropagation(); busy(b, issue(c, rowMsg, b).catch(er => { rowMsg.style.color = 'var(--bad)'; rowMsg.textContent = er.message; })); };
     const copyDna = h('button', { class: 'btn ghost small', title: T('Sao chép mã chip') }, '⧉');
     copyDna.onclick = e => { e.stopPropagation(); (navigator.clipboard ? navigator.clipboard.writeText(c.dna) : Promise.reject()).then(() => toast(T('Đã sao chép mã chip ') + c.dna)).catch(() => {}); };
-    return h('div', { class: 'item' }, h('div', { class: 'l' }, '#' + c.id), h('div', { class: 't mono' }, c.dna), h('div', { class: 'r row' }, copyDna, b), rowMsg,
+    return h('div', { class: 'item' }, h('div', { class: 'l' }, c.kind ? T('Cổng') + ' ' + c.port + ' · ' + c.kind : '#' + c.id), h('div', { class: 't mono' }, c.dna), h('div', { class: 'r row' }, copyDna, b), rowMsg,
       r712SyncLine(c));
   }) : []));
   const read = h('button', { class: 'btn' }, '📡 Đọc mã chip');
@@ -606,7 +770,8 @@ function r712Card(canIssue, st, reload) {
     canIssue && !st.ready && h('p', { class: 'small', style: 'color:var(--bad)' }, 'Máy chủ này chưa có khóa riêng: chỉ đọc được mã chip, chưa cấp được mã.'),
     h('div', { class: 'row mu-where' }, h('span', { class: 'small muted' }, T('Đọc card qua')), h('div', { class: 'grow' }, src),
       h('button', { class: 'btn ghost small', title: T('Tải lại danh sách máy'), onclick: () => loadSrc() }, '🔄')),
-    msg, h('div', { class: 'row' }, read, all), box);
+    h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Loại card (để ký mã)')), kind),
+    apRow, msg, h('div', { class: 'row' }, read, all), box, fw0Box(canIssue));
 }
 
 // ---------- tem QR theo UID ----------
@@ -1688,6 +1853,7 @@ function rtvSheet(d, info) {
           if (!window.confirm(T(`Ghi firmware "${fsel.value}" vào mọi card của "${d.name}" rồi khởi động lại card?`))) return;
           busy(e.target, api('rtvideo.fw', { id: d.id, file: fsel.value, ask: ask.checked ? 1 : 0, reboot: 1 }).then(() => toast('Đã gửi bản cập nhật'))).catch(() => {});
         } }, '⬆ Cập nhật firmware')))),
+    d.online && !d.guest && rtvFw0Box(d),
     d.online && !d.guest && rtvDiagBox(d),
     log.length > 0 && h('div', { class: 'small' }, h('b', {}, 'Kết quả gần đây'),
       log.map(l => h('div', { class: l.ok ? '' : 'muted' }, `${hm(l.t)} ${l.ok ? '✓' : '✗'} ${l.msg}`))),

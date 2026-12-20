@@ -253,7 +253,7 @@ const READ_OP = /\.(list|get|me|history|pkg_count|form_info|shot|usage|pending|s
 async function resendPending(why, only, chOnly, notVia) {
   for (const [id, q] of pending) {
     if ((only && id !== only) || (chOnly && q.via !== 'ch') || (notVia && q.via === notVia)) continue;
-    if (!q.msg || q.resent >= 5) continue;
+    if (!q.msg || q.resent >= 5 || q.secure) continue;   // mở khóa: không gửi lại qua đường khác
     const read = READ_OP.test(q.msg.op), ep = q.msg.ep;
     if (!read && !(ep && active && active.ep === ep)) continue;
     if (!path()) continue;                              // chưa có đường nào: lần hẹn giờ sau gửi
@@ -262,7 +262,38 @@ async function resendPending(why, only, chOnly, notVia) {
   }
 }
 const waitPath = ms => new Promise(res => { const t0 = performance.now(), f = () => path() ? res(true) : performance.now() - t0 > ms ? res(false) : setTimeout(f, 250); f(); });
+// Mở khóa (chủ / bản quyền / phát hành): mật khẩu CHỈ đi qua đường NỐI THẲNG tới máy chủ: WebSocket HTTPS (nội bộ /
+// Tailscale) hoặc P2P đã đục lỗ (DTLS, không TURN); không bao giờ qua kênh công cộng (máy chủ cũng từ chối). 2026-12-20.
+const SECURE_OP = /\.unlock$/;
+async function requestSecure(op, args, timeoutMs) {
+  if (!lanOk() && p2pReady()) return new Promise((resolve, reject) => {
+    const id = `${RID}-${++reqId}`;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Máy chủ chưa trả lời, thử lại')); }, timeoutMs);
+    const msg = { type: 'api', id, op, args };
+    pending.set(id, { resolve, reject, timer, msg, via: 'p2p', resent: 0, secure: true });
+    if (!sendP2P(bind(msg, p2p))) { pending.delete(id); clearTimeout(timer); reject(new Error('P2P vừa đứt, thử lại')); }
+    else log(`${op}: gửi qua P2P (nối thẳng)`);
+  });
+  if (!lanOk()) {
+    if (!lan.probing) await probeKnown();
+    if (!lanOk() && !lan.probing) await probeVpn();
+    const t0 = performance.now();
+    while (!lanOk() && performance.now() - t0 < 8000) await new Promise(r => setTimeout(r, 250));
+  }
+  if (!lanOk() || (lan.ws && /^ws:/.test(lan.ws.url) && !PAGE_ON_PC))
+    throw new Error('Mở khóa cần nối thẳng tới máy chủ (cùng Wi-Fi, P2P hoặc Tailscale) – đang chỉ có kênh Internet công cộng, chờ vài giây rồi thử lại');
+  return new Promise(async (resolve, reject) => {
+    const id = `${RID}-${++reqId}`;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Máy chủ chưa trả lời, thử lại')); }, timeoutMs);
+    const msg = { type: 'api', id, op, args };
+    const p = { resolve, reject, timer, msg, via: 'lan', resent: 0, secure: true };
+    pending.set(id, p);
+    if (!(await sendLAN(bind(msg, lan)))) { pending.delete(id); clearTimeout(timer); reject(new Error('Mất kết nối HTTPS tới máy chủ, thử lại')); }
+    else log(`${op}: gửi qua ${lan.vpn ? 'Tailscale' : 'nội bộ'} ${lan.host} (HTTPS)`);
+  });
+}
 function request(op, args = {}, timeoutMs = 15000) {
+  if (SECURE_OP.test(op)) return requestSecure(op, args, timeoutMs);
   return new Promise(async (resolve, reject) => {
     // vừa mở lại app (iPhone ngủ dậy) / mạng vừa đổi: chờ tối đa 10 giây cho có đường, đừng báo lỗi ngay
     if (!path() && !(await waitPath(10000))) return reject(new Error('Chưa kết nối được máy chủ'));
@@ -359,7 +390,7 @@ async function scanSubnets() {
   if (!lan.up) lan.state = 'không thấy máy chủ nội bộ';
 }
 // Tailscale: chi thu khi o xa (khong co noi bo) VA P2P khong duc lo duoc. Can VPN Tailscale bat tren ca may chu va dien thoai.
-const vpnAddrs = () => NO_VPN ? [] : ((ident && ident.vpn) || []);
+const vpnAddrs = () => NO_VPN ? [] : [...new Set([...((ident && ident.vpn) || []), ...(/^100\./.test(location.hostname) && !HTTP_PAGE ? [location.hostname] : [])])];   // trang mở bằng địa chỉ Tailscale: thử luôn địa chỉ đó
 const vpnUrl = ip => HTTP_PAGE ? `ws://${ip}:${(ident && ident.http) || LAN_HTTP}/ws` : `wss://${ip}:${(ident && ident.https) || LAN_HTTPS}/ws`;
 async function probeVpn() {
   const addrs = vpnAddrs();
