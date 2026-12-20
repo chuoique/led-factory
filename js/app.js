@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.36';
+const APP_VERSION = 'LED Factory 0.37';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -650,10 +650,22 @@ function r712Card(canIssue, st, reload) {
     style: 'width:9em', 'aria-label': 'Địa chỉ mạch nạp' });
   apAddr.onchange = () => { try { localStorage.setItem('lf-espap', apAddr.value.trim()); } catch (e) {} };
   const apRow = h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Địa chỉ mạch nạp')), apAddr);
+  // 2026-12-20: điện thoại thợ chưa có chứng chỉ gốc → tải ngay từ mạch nạp; ghi firmware ngoài hiện trường = trang /nap của mạch nạp
+  const apHref = p => 'http://' + (apAddr.value.trim() || '192.168.4.1') + p;
+  const apCa = h('a', { target: '_blank', rel: 'noopener' }, T('tải chứng chỉ gốc từ mạch nạp'));
+  const apNapA = h('a', { target: '_blank', rel: 'noopener' }, '');
+  const apHelp = h('div', { class: 'small muted', style: 'display:grid;gap:4px' },
+    h('div', {}, T('Lần đầu trên điện thoại này (báo "không gọi được mạch nạp" / "kết nối không riêng tư"): đang bắt Wi-Fi mạch nạp, '), apCa,
+      T(' → Cài đặt → Đã tải về hồ sơ → Cài đặt → Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng nhận → bật "LED Factory - chung chi goc mang noi bo".')),
+    h('div', {}, T('Ghi firmware gốc / bản update ngoài hiện trường: mở '), apNapA, T(' (giống các nút trên mạch nạp).')));
+  const fwWrap = h('div', {});
+  const apLinks = () => { apCa.href = apHref('/ca.crt'); apNapA.href = apHref('/nap'); apNapA.textContent = apHref('/nap'); };
+  apAddr.addEventListener('input', apLinks);
   const src = h('select', { 'aria-label': 'Đọc card qua' }, h('option', { value: '' }, T('Máy đang mở app (Trợ giúp LED Factory)')),
     h('option', { value: JT }, T('Mạch nạp ESP32 qua JTAG (máy này)')),
     h('option', { value: AP }, T('Mạch nạp ESP32 – Wi-Fi riêng (điện thoại)')));
   const hint = () => { msg.className = 'small muted'; msg.style.color = ''; apRow.style.display = src.value === AP ? '' : 'none';
+    apHelp.style.display = src.value === AP ? '' : 'none'; fwWrap.style.display = src.value === AP ? 'none' : ''; apLinks();
     msg.textContent = T(src.value === AP ? HINT_AP : src.value === JT ? HINT_JTAG : src.value ? HINT_SRV : HINT_HERE); };
   src.addEventListener('change', () => { r712Src = src.value; try { localStorage.setItem('lf-r712-src', r712Src); } catch (e) {} found = []; draw(); hint(); });
   const apCall = async (path, method, ms) => {
@@ -771,7 +783,7 @@ function r712Card(canIssue, st, reload) {
     h('div', { class: 'row mu-where' }, h('span', { class: 'small muted' }, T('Đọc card qua')), h('div', { class: 'grow' }, src),
       h('button', { class: 'btn ghost small', title: T('Tải lại danh sách máy'), onclick: () => loadSrc() }, '🔄')),
     h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Loại card (để ký mã)')), kind),
-    apRow, msg, h('div', { class: 'row' }, read, all), box, fw0Box(canIssue));
+    apRow, msg, h('div', { class: 'row' }, read, all), box, apHelp, (fwWrap.replaceChildren(fw0Box(canIssue)), fwWrap));
 }
 
 // ---------- tem QR theo UID ----------
