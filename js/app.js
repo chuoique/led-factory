@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.44';
+const APP_VERSION = 'LED Factory 0.45';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -671,18 +671,32 @@ function r712Card(canIssue, st, reload) {
   // 2026-12-20: máy RT Videos (qua máy chủ): "@rtv:<id>" – đọc / ký / nạp qua mạch nạp ESP32 cùng mạng với máy đó
   const RV = '@rtv:';
   const isRv = () => src.value.startsWith(RV);
-  const HINT_RV = 'Lệnh đi qua máy chủ tới RT Videos ở máy đã chọn; RT Videos gọi mạch nạp ESP32 cùng mạng với máy đó (địa chỉ: IP Wi-Fi như 192.168.1.11, hoặc cổng USB như COM11; để trống = địa chỉ máy đó dùng lần trước). Nạp firmware cần khóa bản quyền trên máy chủ đang mở.';
-  const rvEsp = h('input', { value: (() => { try { return localStorage.getItem('lf-rtv-esp') || ''; } catch (e) { return ''; } })(),
-    placeholder: T('IP / COM11 / để trống'), style: 'width:11em', 'aria-label': 'Địa chỉ mạch nạp ở máy đó' });
-  rvEsp.onchange = () => { try { localStorage.setItem('lf-rtv-esp', rvEsp.value.trim()); } catch (e) {} };
-  const rvRow = h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Địa chỉ mạch nạp ở máy đó')), rvEsp);
+  const HINT_RV = 'Lệnh đi qua máy chủ tới RT Videos ở máy đã chọn; RT Videos tự tìm mạch nạp ESP32: cắm dây USB vào máy đó, hoặc mạch nạp cùng mạng Wi-Fi với máy đó (lần đầu dò mạng mất vài giây). Nạp firmware cần khóa bản quyền trên máy chủ đang mở.';
+  // 2026-12-21: chọn kiểu nối, RT Videos ở máy đó tự dò mạch nạp (USB: các cổng COM; Wi-Fi: địa chỉ lần trước, allink.local, quét mạng)
+  const rvSaved = (() => { try { return localStorage.getItem('lf-rtv-esp') || ''; } catch (e) { return ''; } })();
+  const rvMode = h('select', { 'aria-label': 'Mạch nạp ở máy đó' },
+    h('option', { value: 'auto' }, T('Tự dò (USB trước, rồi Wi-Fi)')), h('option', { value: 'usb' }, T('Chỉ qua dây USB')),
+    h('option', { value: 'wifi' }, T('Chỉ qua Wi-Fi')), h('option', { value: 'tay' }, T('Gõ địa chỉ…')));
+  const rvAddr = h('input', { placeholder: T('vd 192.168.1.11 hoặc COM11'), style: 'width:11em', 'aria-label': 'Địa chỉ mạch nạp' });
+  const rvUsed = h('span', { class: 'small muted' });
+  if (['', 'auto', 'usb', 'wifi'].includes(rvSaved)) rvMode.value = rvSaved || 'auto'; else { rvMode.value = 'tay'; rvAddr.value = rvSaved; }
+  const rvShow = () => { rvAddr.style.display = rvMode.value === 'tay' ? '' : 'none'; };
+  const rvSave = () => { rvShow(); try { localStorage.setItem('lf-rtv-esp', rvMode.value === 'tay' ? rvAddr.value.trim() : rvMode.value); } catch (e) {} };
+  rvMode.onchange = rvSave; rvAddr.onchange = rvSave; rvShow();
+  const rvEsp = { get value() { return rvMode.value === 'tay' ? rvAddr.value : rvMode.value; } };
+  const rvRow = h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Mạch nạp ở máy đó')), rvMode, rvAddr, rvUsed);
   const rvCall = async (args, ms) => {
     const r = await api('rtvideo.jtag', { id: src.value.slice(RV.length), esp: rvEsp.value.trim(), ...args });
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {
       await new Promise(res => setTimeout(res, 800));
       const j = await api('rtvideo.jtag_res', { rid: r.rid }, true).catch(() => null);
-      if (j && !j.wait) { try { return JSON.parse(j.body); } catch (e) { throw new Error(T('Máy RT Videos trả kết quả lạ')); } }
+      if (j && !j.wait) {
+        let o;
+        try { o = JSON.parse(j.body); } catch (e) { throw new Error(T('Máy RT Videos trả kết quả lạ')); }
+        if (o && o.esp) rvUsed.textContent = '→ ' + (/^COM/i.test(o.esp) ? T('USB') + ' ' + o.esp : T('Wi-Fi') + ' ' + o.esp);
+        return o;
+      }
     }
     throw new Error(T('Máy RT Videos chưa trả lời (app tắt / mất mạng?)'));
   };
