@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.45';
+const APP_VERSION = 'LED Factory 0.46';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -535,6 +535,7 @@ function r712SyncLine(c) {
 }
 // Đọc / ghi card: qua Trợ giúp trên máy đang mở app, hoặc qua một máy chủ có card cắm dây mạng (Pi: thẳng cổng mạng;
 // PC chủ: Trợ giúp trên PC đó). Lựa chọn nhớ trên thiết bị này.
+let kyGo = null;   // 2026-12-21: mở trang Tạo mã để ký cho máy RT Videos đang xin ký (id)
 let r712Src = (() => { try { return localStorage.getItem('lf-r712-src') || ''; } catch (e) { return ''; } })();
 // loại card: r712 (R712 / Q1-Pro, ký "R712"+DNA) hoặc e120 (ký "E120"+DNA). Nhớ trên thiết bị này.
 let r712Kind = (() => { try { return localStorage.getItem('lf-r712-kind') || 'r712'; } catch (e) { return 'r712'; } })();
@@ -671,18 +672,19 @@ function r712Card(canIssue, st, reload) {
   // 2026-12-20: máy RT Videos (qua máy chủ): "@rtv:<id>" – đọc / ký / nạp qua mạch nạp ESP32 cùng mạng với máy đó
   const RV = '@rtv:';
   const isRv = () => src.value.startsWith(RV);
-  const HINT_RV = 'Lệnh đi qua máy chủ tới RT Videos ở máy đã chọn; RT Videos tự tìm mạch nạp ESP32: cắm dây USB vào máy đó, hoặc mạch nạp cùng mạng Wi-Fi với máy đó (lần đầu dò mạng mất vài giây). Nạp firmware cần khóa bản quyền trên máy chủ đang mở.';
+  const HINT_RV = 'Lệnh đi qua máy chủ tới RT Videos ở máy đã chọn. Qua mạch nạp: RT Videos tự tìm mạch nạp ESP32 (dây USB vào máy đó, hoặc cùng Wi-Fi; lần đầu dò mạng mất vài giây). Qua dây mạng: card nối dây mạng vào máy đó, RT Videos đã Tìm card. Nạp firmware cần khóa bản quyền trên máy chủ đang mở.';
   // 2026-12-21: chọn kiểu nối, RT Videos ở máy đó tự dò mạch nạp (USB: các cổng COM; Wi-Fi: địa chỉ lần trước, allink.local, quét mạng)
   const rvSaved = (() => { try { return localStorage.getItem('lf-rtv-esp') || ''; } catch (e) { return ''; } })();
   const rvMode = h('select', { 'aria-label': 'Mạch nạp ở máy đó' },
     h('option', { value: 'auto' }, T('Tự dò (USB trước, rồi Wi-Fi)')), h('option', { value: 'usb' }, T('Chỉ qua dây USB')),
-    h('option', { value: 'wifi' }, T('Chỉ qua Wi-Fi')), h('option', { value: 'tay' }, T('Gõ địa chỉ…')));
+    h('option', { value: 'wifi' }, T('Chỉ qua Wi-Fi')), h('option', { value: 'mang' }, T('Card trên dây mạng (không qua mạch nạp)')), h('option', { value: 'tay' }, T('Gõ địa chỉ…')));
   const rvAddr = h('input', { placeholder: T('vd 192.168.1.11 hoặc COM11'), style: 'width:11em', 'aria-label': 'Địa chỉ mạch nạp' });
   const rvUsed = h('span', { class: 'small muted' });
-  if (['', 'auto', 'usb', 'wifi'].includes(rvSaved)) rvMode.value = rvSaved || 'auto'; else { rvMode.value = 'tay'; rvAddr.value = rvSaved; }
+  if (['', 'auto', 'usb', 'wifi', 'mang'].includes(rvSaved)) rvMode.value = rvSaved || 'auto'; else { rvMode.value = 'tay'; rvAddr.value = rvSaved; }
   const rvShow = () => { rvAddr.style.display = rvMode.value === 'tay' ? '' : 'none'; };
   const rvSave = () => { rvShow(); try { localStorage.setItem('lf-rtv-esp', rvMode.value === 'tay' ? rvAddr.value.trim() : rvMode.value); } catch (e) {} };
-  rvMode.onchange = rvSave; rvAddr.onchange = rvSave; rvShow();
+  rvMode.onchange = () => { rvSave(); found = []; draw(); apNapDraw(); }; rvAddr.onchange = rvSave; rvShow();
+  const rvMang = () => isRv() && rvMode.value === 'mang';     // 2026-12-21: đọc / ghi mã qua dây mạng nối chuỗi card của máy đó
   const rvEsp = { get value() { return rvMode.value === 'tay' ? rvAddr.value : rvMode.value; } };
   const rvRow = h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Mạch nạp ở máy đó')), rvMode, rvAddr, rvUsed);
   const rvCall = async (args, ms) => {
@@ -694,7 +696,7 @@ function r712Card(canIssue, st, reload) {
       if (j && !j.wait) {
         let o;
         try { o = JSON.parse(j.body); } catch (e) { throw new Error(T('Máy RT Videos trả kết quả lạ')); }
-        if (o && o.esp) rvUsed.textContent = '→ ' + (/^COM/i.test(o.esp) ? T('USB') + ' ' + o.esp : T('Wi-Fi') + ' ' + o.esp);
+        if (o && o.esp) rvUsed.textContent = '→ ' + (o.esp === 'mang' ? T('dây mạng') : /^COM/i.test(o.esp) ? T('USB') + ' ' + o.esp : T('Wi-Fi') + ' ' + o.esp);
         return o;
       }
     }
@@ -746,6 +748,31 @@ function r712Card(canIssue, st, reload) {
       if (ok.length) src.value = (rv || ok[0]).value;
     }
   };
+  // 2026-12-21: máy RT Videos xin ký mã card (thợ bấm Ctrl+I → Xin ký mã card ở máy đó)
+  const kyBox = h('div', {});
+  const kyStart = m => {
+    const ky = (m.state || {}).ky || {};
+    if (m.guest) return say(false, T('Máy') + ' ' + m.name + ': ' + T('app khách chưa duyệt – vào mục RT Videos, bấm vào máy, so mã xác nhận rồi Duyệt trước, sau đó mới ký được'));
+    if (!m.online) return say(false, T('Máy') + ' ' + m.name + ' ' + T('đang tắt / mất mạng'));
+    r712Src = RV + m.id; try { localStorage.setItem('lf-r712-src', r712Src); } catch (e) {}
+    src.value = r712Src;
+    rvMode.value = ky.via === 'mang' ? 'mang' : 'auto'; rvSave();
+    found = []; draw(); hint();
+    read.click();
+  };
+  const kyDraw = apps => {
+    const req = (apps || []).filter(m => (m.state || {}).ky);
+    kyBox.replaceChildren(...req.map(m => {
+      const ky = m.state.ky, cards = ky.cards || [];
+      return h('div', { class: 'card', style: 'border-color:var(--warn, #c80);margin:6px 0' },
+        h('b', {}, `🔑 ${T('Máy')} ${m.name} ${T('xin ký')} ${cards.length} card · ${hm(ky.at)}`, m.guest ? ' · ' + T('khách chưa duyệt') : '', m.online ? '' : ' · ' + T('đang tắt')),
+        h('div', { class: 'small muted' }, (ky.via === 'mang' ? T('Qua dây mạng') : T('Qua mạch nạp') + ' ' + (ky.via || '')) + (m.xuong ? ' · ' + T('Xưởng') + ' ' + m.xuong : '')),
+        h('div', { class: 'small mono' }, cards.map(c => (c.kind ? T('Cổng') + ' ' + c.port + ' ' + c.kind : '#' + c.id) + ' ' + c.dna + (c.licensed ? ' ✓' : '')).join(' · ')),
+        h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => kyStart(m) }, T('Ký cho máy này')),
+          h('button', { class: 'btn ghost small', onclick: () => api('rtvideo.ky_done', { id: m.id }).then(() => loadSrc()).catch(e => say(false, e.message)) }, T('Bỏ yêu cầu'))));
+    }));
+    if (kyGo) { const m = req.find(x => x.id === kyGo) || (apps || []).find(x => x.id === kyGo); kyGo = null; if (m) kyStart(m); }
+  };
   const loadSrc = () => Promise.all([api('r712.where', {}, true).catch(() => []), api('rtvideo.list', {}, true).catch(() => null)]).then(([list, rv]) => {
     const o0 = src.options[0], o1 = src.options[1], o2 = src.options[2];
     src.replaceChildren(o0, o1, o2, ...(Array.isArray(list) ? list : []).map(m => h('option', { value: m.id, selected: m.id === r712Src },
@@ -760,11 +787,13 @@ function r712Card(canIssue, st, reload) {
       })());
     pickSrc();
     hint(); apNapDraw();
+    kyDraw((rv && rv.apps) || []);
   }).catch(() => {});
   pickSrc();
   hint();
   loadSrc();
-  const scan = () => src.value === AP ? apScan() : isRv() ? rvCall({ act: 'doc' }, 90000) : src.value === JT ? helperCall('/jtag', { esp: fw0Esp }, 70000)
+  addEventListener('lf-ky', function f() { if (!kyBox.isConnected) return removeEventListener('lf-ky', f); loadSrc(); });
+  const scan = () => src.value === AP ? apScan() : isRv() ? rvCall({ act: rvMang() ? 'mdoc' : 'doc' }, 90000) : src.value === JT ? helperCall('/jtag', { esp: fw0Esp }, 70000)
     : src.value ? Conn.request('r712.scan', { srv: src.value }, 60000) : helperCall('/r712', null, 20000);
   const write = async (dna, key) => {
     if (src.value === AP) {
@@ -775,9 +804,11 @@ function r712Card(canIssue, st, reload) {
     }
     if (isRv()) {
       const c = found.find(x => x.dna === dna) || {};
-      const j = await rvCall({ act: 'ghi', port: c.port, dna, key }, 90000);
+      const j = await rvCall(rvMang() ? { act: 'mghi', dna, key } : { act: 'ghi', port: c.port, dna, key }, 90000);
       if (!j || !j.ok) throw new Error((j && (j.why || j.res)) || T('Ghi mã thất bại'));
-      return c.port;
+      await api('rtvideo.ky_done', { id: src.value.slice(RV.length), dna }, true).catch(() => {});   // bỏ card này khỏi yêu cầu xin ký
+      dispatchEvent(new Event('lf-ky'));   // trang có thể đã dựng lại lúc cấp mã → báo khung xin ký đang hiện tải lại
+      return rvMang() ? j.card : c.port;
     }
     if (src.value === JT) {
       const c = found.find(x => x.dna === dna) || {};
@@ -825,6 +856,7 @@ function r712Card(canIssue, st, reload) {
   const apNapDraw = async () => {
     clearTimeout(apNapT);
     if (src.value !== AP && !isRv()) return;
+    if (rvMang()) { apNapBox.replaceChildren(); return; }
     let j;
     try { j = isRv() ? await rvCall({ act: 'tt' }, 30000) : await apCall('/nap/tt', 'GET', 15000); }
     catch (e) { apNapBox.replaceChildren(h('div', { class: 'small muted' }, T('Nạp firmware: chưa gọi được mạch nạp (bấm Đọc mã chip để thử lại)'))); return; }
@@ -873,6 +905,7 @@ function r712Card(canIssue, st, reload) {
     canIssue && !st.ready && h('p', { class: 'small', style: 'color:var(--bad)' }, 'Máy chủ này chưa có khóa riêng: chỉ đọc được mã chip, chưa cấp được mã.'),
     h('div', { class: 'row mu-where' }, h('span', { class: 'small muted' }, T('Đọc card qua')), h('div', { class: 'grow' }, src),
       h('button', { class: 'btn ghost small', title: T('Tải lại danh sách máy'), onclick: () => loadSrc() }, '🔄')),
+    kyBox,
     h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Loại card (để ký mã)')), kind),
     apRow, rvRow, msg, h('div', { class: 'row' }, read, all), box, apNapBox, apHelp, (fwWrap.replaceChildren(fw0Box(canIssue)), fwWrap));
 }
@@ -1779,7 +1812,7 @@ async function vRtvideo(el) {
         h('div', { class: 'small muted', style: 'padding:8px 4px 2px;font-weight:600' }, (d.guest ? '👤 ' : '🏭 ') + grp);
       return [head, h('div', { class: 'item', onclick: () => rtvSheet(d, r) },
         h('div', { class: 'l' }, h('span', { class: 'dot ' + (d.online ? 'lan' : '') })),
-        h('div', { class: 't' }, d.guest ? h('span', { class: 'chip plan' }, 'Khách - chờ duyệt') : '', d.guest ? ' ' : '', (d.state || {}).help_at ? h('span', { class: 'chip void' }, '🆘 Xin hỗ trợ') : '', (d.state || {}).help_at ? ' ' : '', d.name),
+        h('div', { class: 't' }, d.guest ? h('span', { class: 'chip plan' }, 'Khách - chờ duyệt') : '', d.guest ? ' ' : '', (d.state || {}).help_at ? h('span', { class: 'chip void' }, '🆘 Xin hỗ trợ') : '', (d.state || {}).help_at ? ' ' : '', (d.state || {}).ky ? h('span', { class: 'chip plan' }, '🔑 ' + T('Xin ký') + ' ' + ((d.state.ky.cards || []).length) + ' card') : '', (d.state || {}).ky ? ' ' : '', d.name),
         h('div', { class: 'r small' }, d.online ? `${d.path === 1 ? '' : '🌐 '}${st.cards ? st.cards + ' card' : 'Chưa thấy card'}` : (d.last_seen ? dmy(d.last_seen) : '—')),
         h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${r.avail_ver > inf.ver ? ' → ' + r.avail_ver : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : '', rtvPlace(d.vitri) ? '📍 ' + rtvPlace(d.vitri) : ''].filter(Boolean).join(' · ') || d.id))]; }).filter(Boolean) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào nối vào'))));
 }
@@ -1951,6 +1984,9 @@ function rtvSheet(d, info) {
       h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
       h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id),
       h('dt', {}, 'Khóa chủ'), h('dd', {}, !(s0.info || {}).ky ? 'App bản cũ: chưa kiểm chữ ký khóa chủ' : chuPv ? `🔑 Máy của chủ: ${[chuPv & 1 && T('nạp firmware không hỏi'), chuPv & 2 && T('xem màn hình không hỏi')].filter(Boolean).join(' · ')}` : 'Kiểm chữ ký khóa chủ · không phải máy của chủ')),
+    s0.ky && h('div', { class: 'card' }, h('b', {}, `🔑 ${T('Xin ký mã')} ${(s0.ky.cards || []).length} card ${T('lúc')} ${hm(s0.ky.at)}`),
+      h('div', { class: 'small mono' }, (s0.ky.cards || []).map(c => c.dna).join(' · ')),
+      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { close(); kyGo = d.id; go('keys'); } }, T('Ký cho máy này')))),
     s0.help_at && h('div', { class: 'card', style: 'border-color:var(--bad)' }, h('b', {}, `🆘 ${T('Người dùng xin hỗ trợ lúc')} ${hm(s0.help_at)}`),
       h('p', { class: 'small muted' }, d.guest ? 'App chưa được duyệt: so mã xác nhận rồi bấm Duyệt trước, sau đó mới xem màn hình được.' : 'Bấm "Xem màn hình" bên dưới: app bên đó hỏi người dùng Cho phép rồi mới hiện hình.')),
     d.online && !d.guest && h('div', { class: 'row' },
