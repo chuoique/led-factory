@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.42';
+const APP_VERSION = 'LED Factory 0.43';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -662,8 +662,11 @@ function r712Card(canIssue, st, reload) {
   const fwWrap = h('div', {});
   const apLinks = () => { apCa.href = apHref('/ca.crt'); apNapA.href = apHref('/nap'); apNapA.textContent = apHref('/nap'); };
   apAddr.addEventListener('input', apLinks);
-  const src = h('select', { 'aria-label': 'Đọc card qua' }, h('option', { value: '' }, T('Máy đang mở app (Trợ giúp LED Factory)')),
-    h('option', { value: JT }, T('Mạch nạp ESP32 qua JTAG (máy này)')),
+  // 2026-12-21: điện thoại / máy tính bảng không chạy được Trợ giúp LED Factory -> 2 mục dùng Trợ giúp để mờ (vẫn hiện để biết có tính năng)
+  const noHelper = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const pcOnly = noHelper ? { disabled: true } : {}, pcTag = noHelper ? ' ' + T('(chỉ trên máy tính)') : '';
+  const src = h('select', { 'aria-label': 'Đọc card qua' }, h('option', { value: '', ...pcOnly }, T('Máy đang mở app (Trợ giúp LED Factory)') + pcTag),
+    h('option', { value: JT, ...pcOnly }, T('Mạch nạp ESP32 qua JTAG (máy này)') + pcTag),
     h('option', { value: AP }, T('Mạch nạp ESP32 qua Wi-Fi (gọi thẳng)')));
   // 2026-12-20: máy RT Videos (qua máy chủ): "@rtv:<id>" – đọc / ký / nạp qua mạch nạp ESP32 cùng mạng với máy đó
   const RV = '@rtv:';
@@ -720,16 +723,25 @@ function r712Card(canIssue, st, reload) {
     }
     return { ok: true, cards, adapter: T('mạch nạp ESP32 (Wi-Fi riêng)') };
   };
+  // chọn lại nguồn đã lưu; trên điện thoại nếu đang là mục mờ thì lấy mục dùng được đầu tiên (ưu tiên máy RT Videos đang bật)
+  const pickSrc = () => {
+    src.value = r712Src; if (src.value !== r712Src) src.value = '';
+    const o = src.selectedOptions[0];
+    if (o && o.disabled) {
+      const ok = [...src.options].filter(x => !x.disabled), rv = ok.find(x => x.value.startsWith(RV) && !x.textContent.endsWith(T('(đang tắt)')));
+      if (ok.length) src.value = (rv || ok[0]).value;
+    }
+  };
   const loadSrc = () => Promise.all([api('r712.where', {}, true).catch(() => []), api('rtvideo.list', {}, true).catch(() => null)]).then(([list, rv]) => {
     const o0 = src.options[0], o1 = src.options[1], o2 = src.options[2];
     src.replaceChildren(o0, o1, o2, ...(Array.isArray(list) ? list : []).map(m => h('option', { value: m.id, selected: m.id === r712Src },
       T('Máy chủ') + ': ' + m.name + (m.link === false ? ' ' + T('(cổng mạng dây chưa cắm)') : ''))),
       ...((rv && rv.apps) || []).filter(m => !m.guest).map(m => h('option', { value: RV + m.id, selected: RV + m.id === r712Src },
         T('Máy') + ' ' + m.name + ' – ' + T('mạch nạp ESP32 (qua máy chủ)') + (m.online ? '' : ' ' + T('(đang tắt)')))));
-    src.value = r712Src; if (src.value !== r712Src) src.value = '';
+    pickSrc();
     hint(); apNapDraw();
   }).catch(() => {});
-  src.value = r712Src; if (src.value !== r712Src) src.value = '';
+  pickSrc();
   hint();
   loadSrc();
   const scan = () => src.value === AP ? apScan() : isRv() ? rvCall({ act: 'doc' }, 90000) : src.value === JT ? helperCall('/jtag', { esp: fw0Esp }, 70000)
