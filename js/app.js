@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.46';
+const APP_VERSION = 'LED Factory 0.47';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -355,6 +355,13 @@ const ask = (q) => window.prompt(T(q));
 // 2. "Nhập UID (chưa tạo mã)" = mục Mạch cũ GIỮ NGUYÊN (tìm, lọc, in tem, + Thêm mạch, chi tiết / dòng đời);
 //    bấm 1 mạch chưa có ID -> UID lên ô Tạo mã phía trên
 let keyCtx = { product_id: '', work_order_id: '' };
+// 2026-12-30: cỡ thẻ nhớ (G) trong mã ký, chỉ chủ chọn được, chỉ card firmware bản 13. Mặc định không có G = mã như cũ (card đã bán chỉ nhận mã này).
+// KHÔNG nhớ lựa chọn: mỗi lần mở trang là "Không ghi cỡ thẻ".
+const keyGbSel = () => isAdmin() ? h('select', { 'aria-label': 'Cỡ thẻ nhớ trong mã' }, h('option', { value: '' }, 'Không ghi cỡ thẻ (mã như cũ)'),
+  ...[4, 8, 16, 32, 64, 128, 256, 512].map(g => h('option', { value: String(g) }, g + 'G'))) : null;
+const keyHex = line => (String(line).match(/[0-9A-Fa-f]{128}(?:[0-9A-Fa-f]{2})?/) || [''])[0];
+const keyGb = key => { const c = key && key.length === 130 ? parseInt(key.slice(128), 16) : 0; return c === 129 ? 256 : c === 130 ? 512 : c; };
+const keyCheck = (key, gb) => { if (keyGb(key) !== (gb || 0)) throw new Error(T('Máy chủ này chưa ký được mã có cỡ thẻ nhớ, cần cập nhật máy chủ')); return key; };
 async function vKeys(el) {
   const canIssue = can('keys.issue');
   const [st, wos] = await Promise.all([canIssue ? api('keys.status') : { ready: false }, canIssue ? api('wo.list', { open: 1 }).catch(() => []) : []]);
@@ -473,13 +480,15 @@ async function vKeys(el) {
     ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('over'); }));
     ['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('over'); }));
     dz.addEventListener('drop', e => readFile(e.dataTransfer.files[0]));
-    btn.onclick = () => busy(btn, api('keys.issue', { uid: uid.value, ...keyCtx }).then(r => {
+    const gbSel = keyGbSel();
+    btn.onclick = () => busy(btn, api('keys.issue', { uid: uid.value, ...keyCtx, ...(gbSel && gbSel.value ? { gb: +gbSel.value } : {}) }).then(r => {
       const b = r.board || {};
+      try { keyCheck(keyHex(r.line), gbSel && +gbSel.value); } catch (e) { return toast(e.message, true); }
       const line = h('div', { class: 'idline' }, r.line);
       const copy = h('button', { class: 'btn' }, 'Sao chép');
       copy.onclick = () => { (navigator.clipboard ? navigator.clipboard.writeText(r.line) : Promise.reject()).then(() => { copy.textContent = T('Đã sao chép'); })
         .catch(() => { const s = window.getSelection(), rg = document.createRange(); rg.selectNodeContents(line); s.removeAllRanges(); s.addRange(rg); try { document.execCommand('copy'); copy.textContent = T('Đã sao chép'); } catch (e) {} }); };
-      const key = (String(r.line).match(/[0-9A-Fa-f]{128}/) || [''])[0];
+      const key = keyHex(r.line);
       const r712 = r.kind === 'r712';
       const saveMsg = h('p', { class: 'small' });
       const save = h('button', { class: 'btn ghost', onclick: () => busy(save, (r712 ? r712Write(r.uid, key).then(c => T('Card số ') + c + T(' (mã chip ') + r.uid + T(') đã kích hoạt'))
@@ -489,9 +498,10 @@ async function vKeys(el) {
         save.textContent = T('✓ Đã lưu vào thiết bị');
       }).catch(e => { saveMsg.style.color = 'var(--bad)'; saveMsg.textContent = e.message; })) }, r712 ? '📡 Ghi vào card (qua dây mạng)' : '💾 Lưu vào thiết bị');
       if (!key) save.disabled = true;
+      if (keyGb(key)) { save.disabled = true; saveMsg.textContent = T('Mã có cỡ thẻ: bấm Sao chép rồi gửi cho xưởng, hoặc ghi qua máy có RT Videos ở mục Card R712 bên dưới.'); }
       out.replaceChildren(h('div', { class: 'card' },
         h('div', { class: 'row' }, boardIcon(b), h('p', { style: 'color:var(--' + (r.again ? 'muted' : 'ok') + ')' }, r.again ? `Mạch ĐÃ CÓ MÃ (tạo ${b.key_at ? dmy(b.key_at) : ''}) – tạo lại mã, không tính mạch mới` : 'Mạch MỚI – đã vào Thành phẩm')),
-        h('div', { class: 'mono' }, (r712 ? T('Card R712 · mã chip ') : 'UID ') + uidFmt(r.uid)),
+        h('div', { class: 'mono' }, (r712 ? T('Card R712 · mã chip ') : 'UID ') + uidFmt(r.uid) + (keyGb(key) ? ' · ' + T('thẻ nhớ') + ' ' + keyGb(key) + 'G' : '')),
         h('p', { class: 'small muted' }, r712 ? 'Mã kích hoạt (ghi bằng nút "Ghi vào card", hoặc gửi cho xưởng dùng kich_hoat.bat):' : 'Dán dòng dưới vào config.json trên ổ CONFIG của mạch (thay dòng "id" cũ):'), line,
         h('div', { class: 'row' }, copy, h('button', { class: 'btn ghost', onclick: () => printLabels([b]) }, '🏷 In tem QR'), h('button', { class: 'btn ghost', onclick: () => boardDetail(r.uid) }, 'Chi tiết mạch'), save),
         saveMsg));
@@ -502,7 +512,7 @@ async function vKeys(el) {
       !st.ready && h('div', { class: 'banner' }, 'Máy chủ', ' "', document.createTextNode(st.server || ''), '" ', 'không tạo được mã:', ' ', st.why || '', ' ',
         'Cài khóa riêng lên máy chủ này (giống key server: %LOCALAPPDATA%\\KeyServer\\ed25519_private.key) hoặc dùng máy chủ khác có khóa.'),
       two(field('Loại mạch', prod), field('Lệnh sản xuất', wo)),
-      field('UID (24 ký tự hex) – gõ, chọn / kéo thả file UID.TXT, hoặc bấm 1 mạch chưa có mã ở mục bên dưới. Card R712: mã chip 16 ký tự hex', dz), msg, btn), out);
+      field('UID (24 ký tự hex) – gõ, chọn / kéo thả file UID.TXT, hoặc bấm 1 mạch chưa có mã ở mục bên dưới. Card R712: mã chip 16 ký tự hex', dz), gbSel && field('Cỡ thẻ nhớ trong mã (chỉ card firmware mới)', gbSel), msg, btn), out);
   }
   // CARD FPGA R712: đọc mã chip (DNA) qua dây mạng và ghi mã kích hoạt - cần Trợ giúp LED Factory (bản 5+) và Npcap trên máy này
   cards.push(r712Card(canIssue, st, () => reloadList()));
@@ -824,22 +834,26 @@ function r712Card(canIssue, st, reload) {
   const kind = h('select', { 'aria-label': 'Loại card để ký mã' }, h('option', { value: 'r712' }, 'R712 / Q1-Pro'), h('option', { value: 'e120' }, 'E120'));
   kind.value = r712Kind;
   kind.onchange = () => { r712Kind = kind.value; try { localStorage.setItem('lf-r712-kind', r712Kind); } catch (e) {} };
+  const gbSel = keyGbSel();
   const box = h('div', { class: 'list' });
   const say = (ok, text) => { msg.className = 'small'; msg.style.color = `var(--${ok ? 'ok' : 'bad'})`; msg.textContent = text; };
   let found = [];
   const issue = async (c, rowMsg, b) => {
-    const r = await api('keys.issue', { uid: c.dna, kind: src.value === JT || src.value === AP || isRv() ? (c.kind === 'E120' ? 'e120' : 'r712') : kind.value, ...keyCtx });
-    const key = (String(r.line).match(/[0-9A-Fa-f]{128}/) || [''])[0];
+    const gb = gbSel && gbSel.value ? +gbSel.value : 0;
+    // mã có cỡ thẻ chỉ ghi được qua dây mạng bằng app RT Videos ; Trợ giúp LED Factory và mạch nạp ESP32 chưa ghi được
+    if (gb && !rvMang()) throw new Error(T('Mã có cỡ thẻ nhớ chỉ ghi được qua dây mạng bằng app RT Videos: ở "Đọc card qua" chọn máy RT Videos, rồi chọn "Card trên dây mạng (không qua mạch nạp)".'));
+    const r = await api('keys.issue', { uid: c.dna, kind: src.value === JT || src.value === AP || isRv() ? (c.kind === 'E120' ? 'e120' : 'r712') : kind.value, ...keyCtx, ...(gb ? { gb } : {}) });
+    const key = keyCheck(keyHex(r.line), gb);
     if (!key) throw new Error(T('Máy chủ không trả mã'));
     rowMsg.style.color = 'var(--muted)'; rowMsg.textContent = T('Đang ghi, card kiểm mã vài giây…');
     const cid = await write(c.dna, key);
-    c.licensed = true;
+    c.licensed = true; if (gb) c.gb = gb;
     rowMsg.style.color = 'var(--ok)'; rowMsg.textContent = c.kind ? '✓ ' + T('Cổng') + ' ' + c.port + ' · ' + c.kind + ' ' + T('đã kích hoạt') : T('✓ Card số ') + cid + T(' đã kích hoạt');
     if (b) { b.textContent = T('✓ Đã kích hoạt'); b.disabled = true; }
     reload();
   };
   const draw = () => box.replaceChildren(...(found.length ? found.map(c => {
-    const rowMsg = h('div', { class: 's' }, !c.same ? T('Đọc mã chip không ổn định – không cấp mã') : c.licensed ? T('Đã kích hoạt') :
+    const rowMsg = h('div', { class: 's' }, !c.same ? T('Đọc mã chip không ổn định – không cấp mã') : c.licensed ? T('Đã kích hoạt') + (c.gb ? ` · ${T('thẻ nhớ')} ${c.gb}G` : '') :
       c.recUnk ? T('Có mã trên card (trình duyệt này không kiểm được chữ ký)') : c.bit0 ? T('CHƯA kích hoạt – JTAG không đọc được bit cuối mã chip R712: đọc card này qua mạng (RT Videos) một lần để cấp mã') : T('CHƯA kích hoạt (khung đỏ)'));
     rowMsg.style.color = `var(--${!c.same ? 'bad' : c.licensed ? 'ok' : 'bad'})`;
     const b = h('button', { class: 'btn small' + (c.licensed ? ' ghost' : '') }, c.licensed ? 'Cấp lại & ghi' : 'Cấp & ghi mã');
@@ -906,7 +920,7 @@ function r712Card(canIssue, st, reload) {
     h('div', { class: 'row mu-where' }, h('span', { class: 'small muted' }, T('Đọc card qua')), h('div', { class: 'grow' }, src),
       h('button', { class: 'btn ghost small', title: T('Tải lại danh sách máy'), onclick: () => loadSrc() }, '🔄')),
     kyBox,
-    h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Loại card (để ký mã)')), kind),
+    h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Loại card (để ký mã)')), kind, gbSel && h('span', { class: 'small muted' }, T('Cỡ thẻ nhớ')), gbSel),
     apRow, rvRow, msg, h('div', { class: 'row' }, read, all), box, apNapBox, apHelp, (fwWrap.replaceChildren(fw0Box(canIssue)), fwWrap));
 }
 
@@ -1001,7 +1015,7 @@ async function boardDetail(uid) {
       h('li', { class: b.warranty_until ? 'on' : '' }, h('div', {}, h('b', {}, 'Bảo hành'), h('div', { class: 'small muted' }, b.warranty_until ? `${T('đến')} ${dmy(b.warranty_until)}${b.warranty_until < Date.now() ? T(' (hết hạn)') : ''}` : '—'))),
       (b.status === 'returned' || b.status === 'scrap') && h('li', { class: 'on' }, h('div', {}, h('b', { style: 'color:var(--bad)' }, BSTATUS[b.status]), h('div', { class: 'small muted' }, b.note || '')))),
     kv([['UID', h('span', { class: 'mono' }, uidFmt(b.uid))], ['Loại mạch', [b.product_code, b.product_name].filter(Boolean).join(' · ')], ['Lệnh SX', b.wo_number],
-      ['Tạo mã', b.key_at ? `${dmy(b.key_at)} ${hm(b.key_at)}` : ''], ['Firmware', b.firmware], ['Khách', b.customer_name ? `${b.customer_name}${b.customer_phone ? ' · ' + b.customer_phone : ''}` : ''],
+      ['Tạo mã', b.key_at ? `${dmy(b.key_at)} ${hm(b.key_at)}` : ''], ['Cỡ thẻ nhớ', keyGb(b.key_id) ? keyGb(b.key_id) + 'G' : ''], ['Firmware', b.firmware], ['Khách', b.customer_name ? `${b.customer_name}${b.customer_phone ? ' · ' + b.customer_phone : ''}` : ''],
       ['Phiếu bán', b.sale_number], ['Ngày bán', b.sold_at ? dmy(b.sold_at) : ''],
       ['Bảo hành đến', b.warranty_until ? h('span', { style: `color:var(--${b.warranty_until > Date.now() ? 'ok' : 'bad'})` }, dmy(b.warranty_until) + (b.warranty_until > Date.now() ? '' : T(' (hết hạn)'))) : ''],
       ['Ghi chú', b.note]]),
@@ -1820,12 +1834,20 @@ async function vRtvideo(el) {
 function rtvPlace(v, long) {
   if (!v) return '';
   if (v.vitri === 2) return long ? T('Người dùng không cho chia sẻ vị trí') : '';
-  if (v.vitri !== 1) return long ? T('Chưa có (app bản cũ, hoặc người dùng chưa trả lời câu hỏi chia sẻ vị trí)') : '';
+  if (v.vitri !== 1) return long ? T('Không có (người dùng không đồng ý chia sẻ, hoặc app bản cũ)') : '';
   const g = v.geo;
   if (!g) return long ? T('Đồng ý chia sẻ, chưa tra được vị trí') : '';
   const isp = (g.nha_mang || '').replace(/\s*\(AS\d+\)$/, '');
   const where = g.nuoc === 'VN' ? [g.tinh, g.thanh_pho && g.thanh_pho !== g.tinh ? g.thanh_pho : ''].filter(Boolean).join(', ') : (g.nuoc ? T('Nước ngoài') + ' (' + g.nuoc + ')' : T('Không rõ'));
   return [where, isp].filter(Boolean).join(' · ') + (long ? ` (IP ${g.ip}, ${dmy(v.at)})` : '');
+}
+// cấu hình máy nội bộ (chỉ chủ thấy): {win, cpu, luong, ram, gpu[], mh, pixel, map, at}
+function rtvCfg(c, short) {
+  if (!c) return '';
+  const w = String(c.win || '').split('.'), win = w[0] === '10' ? `Windows ${+w[2] >= 22000 ? 11 : 10} (${w[2]})` : 'Windows ' + (c.win || '?');
+  return (short ? [c.cpu, c.ram ? c.ram + ' GB RAM' : '', (c.gpu || []).join(' + ')]
+    : [win, c.cpu ? `${c.cpu} (${c.luong} ${T('luồng')})` : '', c.ram ? `RAM ${c.ram} GB` : '', (c.gpu || []).join(' + '), c.mh ? `${T('Màn hình')} ${c.mh}` : '',
+      `${T('Mạch LED pixel đang cắm')}: ${c.pixel || 0}`, c.map ? T('Đang mở RT Mapping') : '']).filter(Boolean).join(' · ');
 }
 // Bản đồ máy RT Videos (Leaflet + OpenStreetMap; Leaflet nạp khi mở lần đầu, chép sẵn trong lib/leaflet)
 let _leaflet;
@@ -1845,8 +1867,14 @@ function loadLeaflet() {
 function rtvMap(rows, info) {
   const pts = rows.filter(d => d.vitri && d.vitri.vitri === 1 && d.vitri.geo && typeof d.vitri.geo.lat === 'number');
   const box = h('div', { style: 'height:62vh;min-height:320px;border-radius:12px;overflow:hidden;background:#e5e3df' });
-  const close = sheet('Bản đồ máy RT Videos', h('div', { style: 'display:grid;gap:8px' }, box,
-    h('p', { class: 'small muted' }, `${pts.length}/${rows.length} ${T('máy có vị trí. Ghim đặt ở giữa tỉnh/thành theo IP, không phải đúng chỗ đặt máy. Xanh = có máy đang kết nối, xám = không. Máy chưa lên app bản 4 hoặc không cho chia sẻ thì không có trên bản đồ.')}`)), []);
+  const no = rows.filter(d => !pts.includes(d)), on = rows.filter(d => d.online).length;
+  const line = d => h('div', {},
+    h('a', { href: '#', onclick: e => { e.preventDefault(); close(); rtvSheet(d, info); } }, d.name),
+    h('div', { class: 'small muted' }, (d.online ? '🟢 ' + T('đang kết nối') : '⚪ ' + T('lần cuối') + ' ' + (d.last_seen ? dmy(d.last_seen) : '—')) + (d.cfg ? ' · ' + rtvCfg(d.cfg, 1) : '')));
+  const close = sheet('Bản đồ máy RT Videos', h('div', { style: 'display:grid;gap:8px' },
+    h('div', { class: 'row' }, h('b', {}, `${rows.length} ${T('máy')}`), h('span', {}, `🟢 ${on} ${T('đang kết nối')}`), h('span', {}, `⚪ ${rows.length - on} ${T('không kết nối')}`), h('span', {}, `📍 ${pts.length} ${T('có vị trí')}`)), box,
+    no.length > 0 && h('div', { class: 'card', style: 'display:grid;gap:6px' }, h('b', {}, `${T('Chưa có vị trí')} (${no.length})`), no.map(line)),
+    h('p', { class: 'small muted' }, `${pts.length}/${rows.length} ${T('máy có vị trí. Ghim đặt ở giữa tỉnh/thành theo IP, không phải đúng chỗ đặt máy. Xanh = có máy đang kết nối, xám = không. Máy khách chỉ có vị trí khi người dùng đã bấm Đồng ý.')}`)), []);
   loadLeaflet().then(() => {
     const map = L.map(box).setView([16.2, 106.3], 5);
     map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
@@ -1867,7 +1895,8 @@ function rtvMap(rows, info) {
         list.map(d => h('div', {},
           h('a', { href: '#', onclick: e => { e.preventDefault(); close(); rtvSheet(d, info); } }, d.name),
           h('div', { class: 'small' }, (d.online ? '🟢 ' + T('đang kết nối') : '⚪ ' + T('lần cuối') + ' ' + (d.last_seen ? dmy(d.last_seen) : '—')) +
-            ((d.vitri.geo.nha_mang || '') ? ' · ' + d.vitri.geo.nha_mang.replace(/\s*\(AS\d+\)$/, '') : '')))));
+            ((d.vitri.geo.nha_mang || '') ? ' · ' + d.vitri.geo.nha_mang.replace(/\s*\(AS\d+\)$/, '') : '')),
+          d.cfg && h('div', { class: 'small' }, rtvCfg(d.cfg, 1)))));
       L.circleMarker(p, { radius: Math.min(22, 9 + list.length * 2), color: on ? '#15803d' : '#4b5563', fillColor: on ? '#22c55e' : '#9ca3af', fillOpacity: 0.85, weight: 2 })
         .addTo(map).bindPopup(pop).bindTooltip(String(list.length), { permanent: true, direction: 'center', className: 'rtv-pin' });
     }
@@ -1979,6 +2008,7 @@ function rtvSheet(d, info) {
       h('dt', {}, 'Trạng thái'), h('dd', {}, d.online ? (d.path === 1 ? 'Đang kết nối (mạng nội bộ)' : d.path === 2 ? 'Đang kết nối qua Internet, P2P trực tiếp (gửi được video / firmware)' : 'Đang kết nối qua Internet, chưa có P2P (gửi video / firmware cần mạng nội bộ hoặc P2P)') : 'Không kết nối'),
       h('dt', {}, 'Máy / người dùng'), h('dd', {}, [(s0.info || {}).host, (s0.info || {}).user].filter(Boolean).join(' / ') || '—'),
       d.vitri && h('dt', {}, 'Vị trí gần đúng'), d.vitri && h('dd', {}, rtvPlace(d.vitri, true), d.vitri.geo ? h('div', { class: 'small muted' }, T('Theo IP, sai số cỡ tỉnh/thành. '), h('a', { href: 'https://db-ip.com', target: '_blank', rel: 'noopener' }, 'IP Geolocation by DB-IP')) : ''),
+      isAdmin() && h('dt', {}, 'Cấu hình máy'), isAdmin() && h('dd', {}, d.cfg ? [rtvCfg(d.cfg), h('div', { class: 'small muted' }, `${T('Cập nhật lúc')} ${dmy(d.cfg.at)} ${hm(d.cfg.at)}`)] : 'Không có (máy khách không gửi cấu hình, hoặc app bản cũ)'),
       h('dt', {}, 'Card'), h('dd', {}, st.cards !== undefined ? `${st.cards}${st.found ? '' : ' (chưa đọc danh sách video)'}` : '—'),
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
       h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
