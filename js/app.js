@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.48';
+const APP_VERSION = 'LED Factory 0.49';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -973,7 +973,7 @@ function r712Card(canIssue, st, reload) {
     const gb = gbSel && gbSel.value ? +gbSel.value : 0;
     // mã có cỡ thẻ chỉ ghi được qua dây mạng bằng app RT Videos ; Trợ giúp LED Factory và mạch nạp ESP32 chưa ghi được
     if (gb && !rvMang()) throw new Error(T('Mã có cỡ thẻ nhớ chỉ ghi được qua dây mạng bằng app RT Videos: ở "Đọc card qua" chọn máy RT Videos, rồi chọn "Card trên dây mạng (không qua mạch nạp)".'));
-    const r = await api('keys.issue', { uid: c.dna, kind: src.value === JT || src.value === AP || isRv() ? (c.kind === 'E120' ? 'e120' : 'r712') : kind.value, ...keyCtx, ...(gb ? { gb } : {}) });
+    const r = await api('keys.issue', { uid: c.dna, kind: rvMang() ? (c.type ? (c.type === 'e120' ? 'e120' : 'r712') : kind.value) : src.value === JT || src.value === AP || isRv() ? (c.kind === 'E120' ? 'e120' : 'r712') : kind.value, ...keyCtx, ...(gb ? { gb } : {}) });
     const key = keyCheck(keyHex(r.line), gb);
     if (!key) throw new Error(T('Máy chủ không trả mã'));
     rowMsg.style.color = 'var(--muted)'; rowMsg.textContent = T('Đang ghi, card kiểm mã vài giây…');
