@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.47';
+const APP_VERSION = 'LED Factory 0.48';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -515,6 +515,7 @@ async function vKeys(el) {
       field('UID (24 ký tự hex) – gõ, chọn / kéo thả file UID.TXT, hoặc bấm 1 mạch chưa có mã ở mục bên dưới. Card R712: mã chip 16 ký tự hex', dz), gbSel && field('Cỡ thẻ nhớ trong mã (chỉ card firmware mới)', gbSel), msg, btn), out);
   }
   // CARD FPGA R712: đọc mã chip (DNA) qua dây mạng và ghi mã kích hoạt - cần Trợ giúp LED Factory (bản 5+) và Npcap trên máy này
+  if (canIssue) cards.push(reqCard());
   cards.push(r712Card(canIssue, st, () => reloadList()));
   // phan Mach (giu nguyen noi dung): bam mach CHUA co ID -> UID len o Lay ID; mach da co ID -> chi tiet
   const list = boardsCard(canIssue ? setUid : null);
@@ -645,6 +646,136 @@ function rtvFw0Box(d) {
     h('div', { class: 'row' }, h('span', { class: 'small muted' }, T('Mạch nạp')), esp),
     h('label', { class: 'small' }, tat, ' ' + T('tắt tự nạp RAM của mạch nạp (card chạy flash)')),
     go_, msg));
+}
+// ---------- DANH SÁCH XIN KÝ MÃ CARD (2026-12-31, máy chủ: keyreq.inc) ----------
+// Xưởng: chọn máy RT Videos -> đọc card (dây mạng) -> chọn G từng card -> thêm vào danh sách -> gửi. Chủ: xem tổng, sửa G / bỏ dòng, ký cả
+// danh sách một lần, không cần cắm card. Xưởng: cắm card nào thì tìm đúng mã theo mã chip mà ghi; hoặc tải tệp mã cho chỗ không có mạng.
+// Mã chip + loại card do máy đọc (máy chủ nhớ lần đọc), không gõ tay. Luôn phải chọn G.
+const KR_KIND = { q1: 'Q1-Pro', r712: 'R712', e120: 'E120' }, KR_G = [4, 8, 16, 32, 64, 128, 256, 512];
+let krKeep = null;                                     // giữ nguyên khung khi trang tự tải lại (đang đọc / ghi dở không mất)
+async function rtvMang(id, args, ms) {
+  const r = await api('rtvideo.jtag', { id, esp: 'mang', ...args }, true), t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    await new Promise(res => setTimeout(res, 800));
+    const j = await api('rtvideo.jtag_res', { rid: r.rid }, true).catch(() => null);
+    if (j && !j.wait) { let o; try { o = JSON.parse(j.body); } catch (e) { throw new Error(T('Máy RT Videos trả kết quả lạ')); } return o; }
+  }
+  throw new Error(T('Máy RT Videos chưa trả lời (app tắt / mất mạng?)'));
+}
+function reqCard() {
+  const who = (S.me && S.me.id) + '|' + I18N.lang;
+  if (krKeep && krKeep.who === who) { krKeep.load(); return krKeep.el; }
+  let found = [], data = { rows: [] }, errs = {}, working = false;
+  const msg = h('p', { class: 'small muted' }, 'Card nối dây mạng vào máy chạy RT Videos, đã Tìm card. Chọn máy đó rồi bấm Đọc card.');
+  const say = (ok, t) => { msg.className = 'small'; msg.style.color = `var(--${ok ? 'ok' : 'bad'})`; msg.textContent = T(t); };
+  const src = h('select', { 'aria-label': 'Máy RT Videos' });
+  const gSel = (v, on) => { const s = h('select', { 'aria-label': 'Cỡ thẻ nhớ', style: 'width:auto', onchange: e => on(+e.target.value) },
+    h('option', { value: '' }, 'Chọn G'), ...KR_G.map(g => h('option', { value: String(g) }, g + 'G'))); s.value = v ? String(v) : ''; return s; };
+  const box = h('div', { style: 'display:grid;gap:6px' }), lists = h('div', { style: 'display:grid;gap:12px' });
+  const stTxt = c => !c.licensed ? T('chưa ký') : c.gb > 0 ? T('đã ký') + ' ' + c.gb + 'G' : T('mã cũ không giới hạn');
+  const noAsk = c => c.hong ? T('bản chạy hỏng, cần nạp lại firmware rồi mới xin ký') : c.type === undefined ? T('RT Videos ở máy này là bản cũ: cập nhật bản 12 trở lên')
+    : c.gb === undefined ? T('firmware card cũ, chưa nhận mã có cỡ thẻ: nạp firmware mới trước') : !KR_KIND[c.type] ? T('chưa rõ loại card: không cho vào danh sách')
+    : !c.same ? T('đọc mã chip hai lần ra khác nhau: đọc lại') : '';
+  const drawFound = () => {
+    const ok = found.filter(c => !noAsk(c));
+    box.replaceChildren(...found.map(c => h('div', { class: 'row', style: 'align-items:center;flex-wrap:wrap' },
+      h('span', { class: 'grow' }, h('b', {}, '#' + c.id + ' ' + (KR_KIND[c.type] || '?')), ' ', h('span', { class: 'mono small' }, c.dna), h('span', { class: 'small muted' }, ' · ' + stTxt(c)),
+        noAsk(c) && h('div', { class: 'small', style: 'color:var(--bad)' }, noAsk(c))),
+      !noAsk(c) && gSel(c.want, g => { c.want = g; drawFound(); }))));
+    if (ok.length) box.append(h('div', { class: 'row', style: 'align-items:center' },
+      ok.length > 1 && h('span', { class: 'small muted' }, 'Đặt tất cả'), ok.length > 1 && gSel(0, g => { ok.forEach(c => { c.want = g; }); drawFound(); }),
+      h('button', { class: 'btn small', disabled: !ok.some(c => c.want), onclick: e => {
+        const it = ok.filter(c => c.want).map(c => ({ dna: c.dna, gb: c.want }));
+        busy(e.target, api('keys.req_add', { items: it }, true)).then(r => { say(true, T('Đã thêm vào danh sách') + ': ' + r.n + ' card'); found = found.filter(c => !c.want); drawFound(); return load(); }).catch(x => say(false, x.message));
+      } }, T('Thêm vào danh sách') + ' (' + ok.filter(c => c.want).length + ')')));
+  };
+  const readCards = async () => {
+    if (!src.value) throw new Error(T('Chưa có máy RT Videos nào đang bật'));
+    const j = await rtvMang(src.value, { act: 'mdoc' }, 90000);
+    if (!j || !j.ok) throw new Error((j && j.why) || T('Không đọc được card'));
+    return j.cards || [];
+  };
+  const lock = async f => { if (working) return; working = true; bRead.disabled = bWrite.disabled = src.disabled = true; try { await f(); } catch (e) { say(false, e.message); } finally { working = false; bRead.disabled = bWrite.disabled = src.disabled = false; } };
+  const bRead = h('button', { class: 'btn small', onclick: () => lock(async () => { say(true, T('Đang đọc card…')); found = await readCards(); drawFound(); say(true, T('Đã đọc') + ' ' + found.length + ' card'); await load(); }) }, 'Đọc card');
+  // ghi: máy tự tìm mã theo mã chip; card tự kiểm rồi báo lại số G, máy chủ đánh dấu "đã ghi" khi đúng
+  const bWrite = h('button', { class: 'btn ghost small', onclick: () => lock(async () => {
+    say(true, T('Đang đọc card…'));
+    const cs = await readCards(); await load();
+    const todo = [], res = [];
+    for (const c of cs) {
+      const k = data.rows.filter(x => x.key && x.uid === c.dna).sort((a, b) => b.signed_at - a.signed_at)[0];
+      if (!k) res.push('#' + c.id + ' ' + T('chưa có mã đã ký'));
+      else if (c.licensed && c.gb === k.key_gb) res.push('#' + c.id + ' ' + T('đã có đúng mã') + ' ' + c.gb + 'G');
+      else todo.push([c, k]);
+    }
+    if (todo.length && !window.confirm(T('Ghi mã vào các card này?') + '\n' + todo.map(([c, k]) => `#${c.id} ${KR_KIND[k.kind]} ${c.dna}: ${k.key_gb}G (${T('trên card')}: ${stTxt(c)})`).join('\n'))) { say(false, T('Chưa ghi gì')); return; }
+    let bad = 0;
+    for (const [c, k] of todo) {
+      say(true, T('Đang ghi card') + ' #' + c.id + '…');
+      let j; try { j = await rtvMang(src.value, { act: 'mghi', dna: c.dna, key: k.key }, 90000); } catch (e) { j = { ok: false, why: e.message }; }
+      if (!j.ok) { bad++; res.push('#' + c.id + ' ' + T('LỖI') + ': ' + (j.why || '?')); continue; }
+      res.push('#' + c.id + ' ' + T('đã ghi') + ' ' + k.key_gb + 'G' + (j.sec > 0 && j.sec * 9 / 8 < k.key_gb * 1953125 ? ' (' + T('thẻ thật chỉ khoảng') + ' ' + Math.round(j.sec * 512 / 1e9) + 'G)' : ''));
+    }
+    await load(); say(!bad, res.join(' · ') || T('Không thấy card nào'));
+  }) }, 'Ghi mã cho card đang cắm');
+  const warns = x => {
+    const w = [];
+    if (errs[x.id]) w.push(errs[x.id]);
+    if (x.key) { if (x.key_gb !== x.gb) w.push(T('Mã đã ký là') + ' ' + x.key_gb + 'G, ' + T('xưởng xin') + ' ' + x.gb + 'G'); return w; }
+    if (x.dup) w.push(T('Trùng mã chip với dòng khác') + ' (' + x.dup + ')');
+    if (x.prev === 0) w.push(T('Card đã có mã cũ không giới hạn: mã mới sẽ giới hạn lại')); else if (x.prev > 0) w.push(T('Đã ký trước đó') + ': ' + x.prev + 'G' + (x.prev > x.gb ? ', ' + T('lần này NHỎ hơn') : ''));
+    if (x.small) w.push(T('Thẻ thật nhỏ hơn số G') + ' (' + T('khoảng') + ' ' + Math.round(x.real_sec * 512 / 1e9) + 'G)');
+    return w;
+  };
+  const del = x => { if (window.confirm(T('Bỏ dòng này khỏi danh sách?') + '\n' + KR_KIND[x.kind] + ' ' + x.uid)) api('keys.req_del', { id: x.id }).then(load).catch(() => {}); };
+  const line = (x, edit) => h('div', { class: 'row', style: 'align-items:center;flex-wrap:wrap' },
+    h('span', { class: 'grow' }, h('b', {}, KR_KIND[x.kind] || x.kind), ' ', h('span', { class: 'mono small' }, x.uid),
+      warns(x).map(t => h('div', { class: 'small', style: 'color:var(--bad)' }, '⚠ ' + t))),
+    edit ? gSel(x.gb, g => { if (!g) return drawLists(); api('keys.req_save', { id: x.id, gb: g }).then(load).catch(load); }) : h('b', {}, (x.key ? x.key_gb : x.gb) + 'G'),
+    (!x.key || data.can_sign) && h('button', { class: 'btn ghost small', 'aria-label': 'Bỏ dòng', onclick: () => del(x) }, '✕'));
+  const totals = rows => { const m = new Map(); rows.forEach(x => { const k = KR_KIND[x.kind] + ' ' + x.gb + 'G'; m.set(k, (m.get(k) || 0) + 1); }); return [...m.keys()].sort().map(k => k + ' × ' + m.get(k)); };
+  const part = (title, rows, edit, ...more) => rows.length ? h('div', { style: 'display:grid;gap:6px' }, h('b', {}, T(title) + ' (' + rows.length + ')'), ...rows.map(x => line(x, edit)), ...more) : null;
+  const sign = async e => {
+    const rows = data.rows.filter(x => x.sent_at && !x.key), nw = rows.filter(x => warns(x).length).length;
+    if (!window.confirm(T('Ký cả danh sách') + ': ' + rows.length + ' card\n' + totals(rows).join('\n') + (nw ? '\n\n⚠ ' + nw + ' ' + T('dòng có cảnh báo') : ''))) return;
+    errs = {};
+    try {
+      const r = await busy(e.target, api('keys.req_sign', { rows: rows.map(x => ({ id: x.id, uid: x.uid, kind: x.kind, gb: x.gb })) }, true));
+      r.rows.filter(x => !x.ok).forEach(x => { errs[x.id] = T('Chưa ký') + ': ' + T(x.why); });
+      say(!r.failed, T('Đã ký') + ' ' + r.signed + ' card' + (r.failed ? ', ' + r.failed + ' ' + T('dòng chưa ký được (xem từng dòng)') : ''));
+    } catch (x) { say(false, x.message); }
+    load();
+  };
+  const saveFile = rows => {
+    const by = new Map(); rows.forEach(x => { const o = by.get(x.uid); if (!o || x.signed_at > o.signed_at) by.set(x.uid, x); });
+    const txt = '# LED Factory: loai;ma chip;G;ma\r\n' + [...by.values()].map(x => [KR_KIND[x.kind].toUpperCase(), x.uid, x.key_gb, x.key].join(';')).join('\r\n') + '\r\n';
+    const url = URL.createObjectURL(new Blob([txt], { type: 'text/plain' })), a = h('a', { href: url, download: 'ma-card-' + new Date().toISOString().slice(0, 10) + '.txt' });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+  const drawLists = () => {
+    const R = data.rows, draft = R.filter(x => !x.sent_at && !x.key), wait = R.filter(x => x.sent_at && !x.key), done = R.filter(x => x.key && !x.written_at), old = R.filter(x => x.written_at);
+    const by = new Map(); wait.forEach(x => { const k = [x.xuong ? T('Xưởng') + ' ' + x.xuong : '', x.by_name || '', hm(x.sent_at) + ' ' + dmy(x.sent_at)].filter(Boolean).join(' · '); if (!by.has(k)) by.set(k, []); by.get(k).push(x); });
+    lists.replaceChildren(...[
+      part('Chưa gửi', draft, true, h('button', { class: 'btn small', onclick: e => busy(e.target, api('keys.req_send')).then(r => { say(true, T('Đã gửi xin ký') + ' ' + r.n + ' card'); return load(); }).catch(() => {}) }, T('Gửi xin ký') + ' (' + draft.length + ')')),
+      wait.length ? h('div', { style: 'display:grid;gap:8px' }, h('b', {}, T('Chờ chủ ký') + ' (' + wait.length + ')'), h('div', { class: 'small' }, totals(wait).join(' · ')),
+        ...[...by].map(([k, rows]) => h('div', { style: 'display:grid;gap:6px' }, h('div', { class: 'small muted' }, k), ...rows.map(x => line(x, true)))),
+        data.can_sign && !data.ready && h('p', { class: 'small', style: 'color:var(--bad)' }, data.why),
+        data.can_sign && h('button', { class: 'btn', disabled: !data.ready, onclick: sign }, T('Ký cả danh sách') + ' (' + wait.length + ')')) : null,
+      part('Đã ký, chưa ghi vào card', done, false, h('button', { class: 'btn ghost small', onclick: () => saveFile(done) }, 'Tải tệp mã (chỗ không có mạng)'),
+        h('p', { class: 'small muted' }, 'Ở máy không có mạng: RT Videos bản 12, bấm Ctrl+I, chọn Ghi mã card từ tệp.')),
+      old.length ? h('details', {}, h('summary', {}, T('Đã ghi, 30 ngày gần đây') + ' (' + old.length + ')'), h('div', { style: 'display:grid;gap:6px' }, ...old.map(x => h('div', { class: 'small' }, `${KR_KIND[x.kind]} `, h('span', { class: 'mono' }, x.uid), ` ${x.key_gb}G · ${dmy(x.written_at)}`)))) : null,
+      R.length ? null : h('div', { class: 'small muted' }, 'Danh sách đang trống.')].filter(Boolean));
+  };
+  const load = async () => {
+    const [d, rv] = await Promise.all([api('keys.req_list', {}, true).catch(e => ({ err: e.message })), working ? null : api('rtvideo.list', {}, true).catch(() => null)]);
+    if (d.err) { lists.replaceChildren(h('p', { class: 'small muted' }, T('Chưa tải được danh sách') + ': ' + T(d.err))); return; }
+    data = d; drawLists();
+    if (rv) { const v = src.value; src.replaceChildren(...(rv.apps || []).filter(m => !m.guest && m.online).map(m => h('option', { value: m.id }, m.name + (m.xuong ? ' · ' + m.xuong : '')))); if ([...src.options].some(o => o.value === v)) src.value = v;
+      if (!src.options.length) src.append(h('option', { value: '' }, 'Không có máy nào đang bật')); }
+  };
+  const el = h('div', { class: 'card' }, h('h3', {}, 'Danh sách xin ký mã card'), h('div', { class: 'row', style: 'flex-wrap:wrap;align-items:center' }, src, bRead, bWrite), msg, box, lists);
+  krKeep = { who, el, load }; load();
+  return el;
 }
 function r712Card(canIssue, st, reload) {
   const HINT_HERE = 'Cắm dây mạng từ máy này vào cổng VÀO của card đầu tiên, bật nguồn card, tắt LED MPlayer, rồi bấm Đọc mã chip.';
@@ -2979,7 +3110,7 @@ function usbKeySection(op, name, file, use, pwHint) {
 }
 function chuBox() {
   const a = usbKeySection('chu', 'Khóa chủ', 'chu.key', 'Khi không cần ký lệnh, nên khóa lại.', 'Mật khẩu khóa chủ');
-  const b = usbKeySection('bq', 'Khóa bản quyền', 'banquyen.key', 'Trong lúc mở, thợ Tạo mã (mạch F103, card R712) được trên máy chủ này.', 'Mật khẩu khóa bản quyền');
+  const b = usbKeySection('bq', 'Khóa bản quyền', 'banquyen.key', 'Trong lúc mở, thợ Tạo mã mạch F103 được trên máy chủ này; mã card chỉ chủ ký.', 'Mật khẩu khóa bản quyền');
   // khóa ký phát hành (2026-12-20): phathanh.key, CHUNG mật khẩu khóa chủ; chỉ Quản lý; tự khóa sau 30 phút / sau 1 lần ký
   const c = isAdmin() ? usbKeySection('ph', 'Khóa ký phát hành', 'phathanh.key', 'Trong lúc mở, phát hành bản máy chủ (phat_hanh.py) trên chính máy này ký được.', 'Mật khẩu khóa chủ (dùng chung)') : null;
   const refresh = () => { a.refresh(); b.refresh(); if (c) c.refresh(); };
