@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.49';
+const APP_VERSION = 'LED Factory 0.50';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -578,7 +578,7 @@ function fw0Box(canIssue) {
       b.onclick = () => busy(b, run(k, l));
       return b;
     }));
-    if (lib && !lib.bq_open) say(false, T('Khóa bản quyền trên máy chủ đang ĐÓNG: chủ mở khóa (Hệ thống → 🔑 Khóa trên USB) thì mới ghi firmware 0 được.'));
+    if (lib && !lib.bq_open) say(false, T('Khóa bản quyền trên máy chủ đang ĐÓNG: quản lý mở khóa (Hệ thống → 🔑 Khóa trên USB) thì mới ghi firmware 0 được.'));
   };
   const load = () => api('fw0.list', {}, true).then(j => { lib = j; draw(); }).catch(e => say(false, e.message));
   typ.onchange = draw;
@@ -653,6 +653,36 @@ function rtvFw0Box(d) {
 // Mã chip + loại card do máy đọc (máy chủ nhớ lần đọc), không gõ tay. Luôn phải chọn G.
 const KR_KIND = { q1: 'Q1-Pro', r712: 'R712', e120: 'E120' }, KR_G = [4, 8, 16, 32, 64, 128, 256, 512];
 let krKeep = null;                                     // giữ nguyên khung khi trang tự tải lại (đang đọc / ghi dở không mất)
+// Tệp .xlsx 1 trang, tạo ngay tại chỗ (zip không nén, không thư viện). cols = [[tên, độ rộng]…]; ô: số | Date | chữ (luôn là ô kiểu CHỮ)
+function xlsxBlob(name, cols, rows) {
+  const enc = new TextEncoder(), X = 'http://schemas.openxmlformats.org/', head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const esc = v => String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const ref = (c, r) => String.fromCharCode(65 + c) + r;                       // tối đa 26 cột
+  const cell = (v, c, r) => v === '' || v == null || v === 0 ? '' : typeof v === 'number' ? `<c r="${ref(c, r)}"><v>${v}</v></c>`
+    : v instanceof Date ? `<c r="${ref(c, r)}" s="3"><v>${(v.getTime() - v.getTimezoneOffset() * 60000) / 86400000 + 25569}</v></c>`
+    : `<c r="${ref(c, r)}" s="${r === 1 ? 1 : 2}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+  const line = (a, r) => `<row r="${r}">${a.map((v, c) => cell(v, c, r)).join('')}</row>`;
+  const files = [
+    ['[Content_Types].xml', `<Types xmlns="${X}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
+      ['workbook.xml|sheet.main', 'worksheets/sheet1.xml|worksheet', 'styles.xml|styles'].map(p => p.split('|')).map(([p, t]) => `<Override PartName="/xl/${p}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${t}+xml"/>`).join('') + '</Types>'],
+    ['_rels/.rels', `<Relationships xmlns="${X}package/2006/relationships"><Relationship Id="rId1" Type="${X}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `<workbook xmlns="${X}spreadsheetml/2006/main" xmlns:r="${X}officeDocument/2006/relationships"><sheets><sheet name="${esc(name)}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `<Relationships xmlns="${X}package/2006/relationships"><Relationship Id="rId1" Type="${X}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${X}officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', `<styleSheet xmlns="${X}spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy\\ hh:mm"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>` +
+      '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${X}spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>` +
+      cols.map(([, w], i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('') + `</cols><sheetData>${line(cols.map(c => c[0]), 1)}${rows.map((a, i) => line(a, i + 2)).join('')}</sheetData></worksheet>`]];
+  const crc = b => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); } return ~c >>> 0; };
+  const le = (...a) => { const d = new DataView(new ArrayBuffer(a.reduce((n, [s]) => n + s, 0))); let o = 0; for (const [s, v] of a) { if (s === 2) d.setUint16(o, v, true); else d.setUint32(o, v, true); o += s; } return new Uint8Array(d.buffer); };
+  const D = new Date(), dd = (D.getFullYear() - 1980) << 9 | (D.getMonth() + 1) << 5 | D.getDate(), out = [], dir = []; let pos = 0, dirLen = 0;
+  for (const [n, body] of files) {
+    const nb = enc.encode(n), b = enc.encode(head + body), mid = [[2, 20], [2, 0x800], [2, 0], [2, 0], [2, dd], [4, crc(b)], [4, b.length], [4, b.length], [2, nb.length], [2, 0]];
+    const lh = le([4, 0x04034b50], ...mid), ch = le([4, 0x02014b50], [2, 20], ...mid, [2, 0], [2, 0], [2, 0], [4, 0], [4, pos]);
+    out.push(lh, nb, b); dir.push(ch, nb); pos += lh.length + nb.length + b.length; dirLen += ch.length + nb.length;
+  }
+  return new Blob([...out, ...dir, le([4, 0x06054b50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, dirLen], [4, pos], [2, 0])], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
 async function rtvMang(id, args, ms) {
   const r = await api('rtvideo.jtag', { id, esp: 'mang', ...args }, true), t0 = Date.now();
   while (Date.now() - t0 < ms) {
@@ -746,24 +776,28 @@ function reqCard() {
     } catch (x) { say(false, x.message); }
     load();
   };
-  const saveFile = rows => {
-    const by = new Map(); rows.forEach(x => { const o = by.get(x.uid); if (!o || x.signed_at > o.signed_at) by.set(x.uid, x); });
-    const txt = '# LED Factory: loai;ma chip;G;ma\r\n' + [...by.values()].map(x => [KR_KIND[x.kind].toUpperCase(), x.uid, x.key_gb, x.key].join(';')).join('\r\n') + '\r\n';
-    const url = URL.createObjectURL(new Blob([txt], { type: 'text/plain' })), a = h('a', { href: url, download: 'ma-card-' + new Date().toISOString().slice(0, 10) + '.txt' });
+  // tệp mã (2026-12-31): .txt cho RT Videos "Ghi mã card từ tệp" (định dạng cố định), Excel để lưu sổ. 1 chip 1 dòng: mã ký gần nhất
+  const newest = rows => { const by = new Map(); rows.forEach(x => { const o = by.get(x.uid); if (!o || x.signed_at > o.signed_at) by.set(x.uid, x); }); return [...by.values()]; };
+  const saveBlob = (blob, ext) => {
+    const url = URL.createObjectURL(blob), a = h('a', { href: url, download: 'ma-card-' + new Date().toISOString().slice(0, 10) + ext });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
   };
+  const saveTxt = rows => saveBlob(new Blob(['# LED Factory: loai;ma chip;G;ma\r\n' + newest(rows).map(x => [KR_KIND[x.kind].toUpperCase(), x.uid, x.key_gb, x.key].join(';')).join('\r\n') + '\r\n'], { type: 'text/plain' }), '.txt');
+  const saveXlsx = rows => saveBlob(xlsxBlob('Ma card', [['STT', 5], ['Loại card', 10], ['Mã chip', 20], ['Cỡ thẻ (G)', 10], ['Mã ký', 60], ['Xưởng', 14], ['Người gửi', 22], ['Giờ gửi', 17], ['Giờ ký', 17], ['Giờ ghi', 17]].map(([t, w]) => [T(t), w]),
+    newest(rows).map((x, i) => [i + 1, KR_KIND[x.kind], x.uid, x.key_gb, x.key, x.xuong || '', x.by_name || '', x.sent_at && new Date(x.sent_at), x.signed_at && new Date(x.signed_at), x.written_at && new Date(x.written_at)])), '.xlsx');
+  const saveRow = rows => h('div', { class: 'row', style: 'flex-wrap:wrap' }, h('button', { class: 'btn ghost small', onclick: () => saveTxt(rows) }, 'Tải tệp .txt (để ghi card)'), h('button', { class: 'btn ghost small', onclick: () => saveXlsx(rows) }, 'Tải Excel (lưu sổ)'));
   const drawLists = () => {
     const R = data.rows, draft = R.filter(x => !x.sent_at && !x.key), wait = R.filter(x => x.sent_at && !x.key), done = R.filter(x => x.key && !x.written_at), old = R.filter(x => x.written_at);
     const by = new Map(); wait.forEach(x => { const k = [x.xuong ? T('Xưởng') + ' ' + x.xuong : '', x.by_name || '', hm(x.sent_at) + ' ' + dmy(x.sent_at)].filter(Boolean).join(' · '); if (!by.has(k)) by.set(k, []); by.get(k).push(x); });
     lists.replaceChildren(...[
       part('Chưa gửi', draft, true, h('button', { class: 'btn small', onclick: e => busy(e.target, api('keys.req_send')).then(r => { say(true, T('Đã gửi xin ký') + ' ' + r.n + ' card'); return load(); }).catch(() => {}) }, T('Gửi xin ký') + ' (' + draft.length + ')')),
-      wait.length ? h('div', { style: 'display:grid;gap:8px' }, h('b', {}, T('Chờ chủ ký') + ' (' + wait.length + ')'), h('div', { class: 'small' }, totals(wait).join(' · ')),
+      wait.length ? h('div', { style: 'display:grid;gap:8px' }, h('b', {}, T('Chờ quản lý ký') + ' (' + wait.length + ')'), h('div', { class: 'small' }, totals(wait).join(' · ')),
         ...[...by].map(([k, rows]) => h('div', { style: 'display:grid;gap:6px' }, h('div', { class: 'small muted' }, k), ...rows.map(x => line(x, true)))),
         data.can_sign && !data.ready && h('p', { class: 'small', style: 'color:var(--bad)' }, data.why),
         data.can_sign && h('button', { class: 'btn', disabled: !data.ready, onclick: sign }, T('Ký cả danh sách') + ' (' + wait.length + ')')) : null,
-      part('Đã ký, chưa ghi vào card', done, false, h('button', { class: 'btn ghost small', onclick: () => saveFile(done) }, 'Tải tệp mã (chỗ không có mạng)'),
-        h('p', { class: 'small muted' }, 'Ở máy không có mạng: RT Videos bản 12, bấm Ctrl+I, chọn Ghi mã card từ tệp.')),
-      old.length ? h('details', {}, h('summary', {}, T('Đã ghi, 30 ngày gần đây') + ' (' + old.length + ')'), h('div', { style: 'display:grid;gap:6px' }, ...old.map(x => h('div', { class: 'small' }, `${KR_KIND[x.kind]} `, h('span', { class: 'mono' }, x.uid), ` ${x.key_gb}G · ${dmy(x.written_at)}`)))) : null,
+      part('Đã ký, chưa ghi vào card', done, false, saveRow(done),
+        h('p', { class: 'small muted' }, 'Ở máy không có mạng: tải tệp .txt, mở RT Videos bản 12, bấm Ctrl+I, chọn Ghi mã card từ tệp.')),
+      old.length ? h('details', {}, h('summary', {}, T('Đã ghi, 30 ngày gần đây') + ' (' + old.length + ')'), h('div', { style: 'display:grid;gap:6px' }, ...old.map(x => h('div', { class: 'small' }, `${KR_KIND[x.kind]} `, h('span', { class: 'mono' }, x.uid), ` ${x.key_gb}G · ${dmy(x.written_at)}`)), saveRow(old))) : null,
       R.length ? null : h('div', { class: 'small muted' }, 'Danh sách đang trống.')].filter(Boolean));
   };
   const load = async () => {
@@ -2104,16 +2138,16 @@ function rtvSheet(d, info) {
   const fsel = h('select', {}, (info.fw || []).sort((a, b) => b.mtime - a.mtime).map(f => h('option', { value: f.name }, `${f.name} (${Math.round(f.size / 1024)} KB, ${dmy(f.mtime)})`)));
   const ask = h('input', { type: 'checkbox', checked: true });
   const chuPv = (s0.info || {}).chu || 0;
-  // Giai đoạn C (2026-12-19): đánh dấu "máy của chủ" = bản ghi có chữ ký khóa chủ, app lưu lại. Cần khóa chủ đang mở.
+  // Giai đoạn C (2026-12-19): đánh dấu "máy của quản lý" = bản ghi có chữ ký khóa chủ, app lưu lại. Cần khóa chủ đang mở.
   const cfw = h('input', { type: 'checkbox', checked: !!(chuPv & 1) }), crd = h('input', { type: 'checkbox', checked: !!(chuPv & 2) });
   const chuMark = on => e => busy(e.target, api('rtvideo.chu_mark', { id: d.id, on: on ? 1 : 0, fw: cfw.checked ? 1 : 0, rd: crd.checked ? 1 : 0 })
-    .then(() => { toast(on ? 'Đã gửi đánh dấu máy của chủ' : 'Đã gửi bỏ đánh dấu'); setTimeout(() => { close(); go('staff'); }, 1500); })).catch(() => {});
+    .then(() => { toast(on ? 'Đã gửi đánh dấu máy của quản lý' : 'Đã gửi bỏ đánh dấu'); setTimeout(() => { close(); go('staff'); }, 1500); })).catch(() => {});
   const chuCard = d.online && !d.guest && (s0.info || {}).ky && isAdmin() && h('div', { class: 'card', style: 'display:grid;gap:6px' },
-    h('b', {}, '🔑 Máy của chủ'),
-    h('span', { class: 'small muted' }, 'Máy của chủ: lệnh có chữ ký khóa chủ được làm không cần hỏi người ở máy. Cần mở khóa chủ trên máy chủ (Hệ thống → Khóa chủ). Thanh đỏ và nút dừng vẫn hiện khi xem màn hình.'),
+    h('b', {}, '🔑 Máy của quản lý'),
+    h('span', { class: 'small muted' }, 'Máy của quản lý: lệnh có chữ ký khóa chủ được làm không cần hỏi người ở máy. Cần mở khóa chủ trên máy chủ (Hệ thống → Khóa chủ). Thanh đỏ và nút dừng vẫn hiện khi xem màn hình.'),
     h('label', { class: 'small' }, cfw, ' Nạp firmware không hỏi'),
     h('label', { class: 'small' }, crd, ' Xem & điều khiển màn hình không hỏi'),
-    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: chuMark(1) }, chuPv ? 'Cập nhật đánh dấu' : 'Đánh dấu máy của chủ'),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: chuMark(1) }, chuPv ? 'Cập nhật đánh dấu' : 'Đánh dấu máy của quản lý'),
       chuPv > 0 && h('button', { class: 'btn ghost small', onclick: chuMark(0) }, 'Bỏ đánh dấu')));
   const log = (s0.log || []).slice(0, 8);
   const sas = (String(d.name).match(/\[(\d{4}-\d{4})\]\s*$/) || [])[1];
@@ -2144,7 +2178,7 @@ function rtvSheet(d, info) {
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
       h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
       h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id),
-      h('dt', {}, 'Khóa chủ'), h('dd', {}, !(s0.info || {}).ky ? 'App bản cũ: chưa kiểm chữ ký khóa chủ' : chuPv ? `🔑 Máy của chủ: ${[chuPv & 1 && T('nạp firmware không hỏi'), chuPv & 2 && T('xem màn hình không hỏi')].filter(Boolean).join(' · ')}` : 'Kiểm chữ ký khóa chủ · không phải máy của chủ')),
+      h('dt', {}, 'Khóa chủ'), h('dd', {}, !(s0.info || {}).ky ? 'App bản cũ: chưa kiểm chữ ký khóa chủ' : chuPv ? `🔑 Máy của quản lý: ${[chuPv & 1 && T('nạp firmware không hỏi'), chuPv & 2 && T('xem màn hình không hỏi')].filter(Boolean).join(' · ')}` : 'Kiểm chữ ký khóa chủ · không phải máy của quản lý')),
     s0.ky && h('div', { class: 'card' }, h('b', {}, `🔑 ${T('Xin ký mã')} ${(s0.ky.cards || []).length} card ${T('lúc')} ${hm(s0.ky.at)}`),
       h('div', { class: 'small mono' }, (s0.ky.cards || []).map(c => c.dna).join(' · ')),
       h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { close(); kyGo = d.id; go('keys'); } }, T('Ký cho máy này')))),
@@ -2152,7 +2186,7 @@ function rtvSheet(d, info) {
       h('p', { class: 'small muted' }, d.guest ? 'App chưa được duyệt: so mã xác nhận rồi bấm Duyệt trước, sau đó mới xem màn hình được.' : 'Bấm "Xem màn hình" bên dưới: app bên đó hỏi người dùng Cho phép rồi mới hiện hình.')),
     d.online && !d.guest && h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: () => { close(); rdViewer(d); } }, '🖥 Xem & điều khiển màn hình'),
-      h('span', { class: 'small muted' }, d.path === 3 ? 'Đang nối qua Internet chậm, chưa có P2P: chưa xem được hình (chờ P2P hoặc mạng nội bộ).' : chuPv & 2 ? 'Máy của chủ: khi khóa chủ đang mở, xem không cần hỏi (thanh đỏ vẫn hiện, họ dừng được).' : 'Người dùng phải bấm Cho phép; họ dừng được bất cứ lúc nào.')),
+      h('span', { class: 'small muted' }, d.path === 3 ? 'Đang nối qua Internet chậm, chưa có P2P: chưa xem được hình (chờ P2P hoặc mạng nội bộ).' : chuPv & 2 ? 'Máy của quản lý: khi khóa chủ đang mở, xem không cần hỏi (thanh đỏ vẫn hiện, họ dừng được).' : 'Người dùng phải bấm Cho phép; họ dừng được bất cứ lúc nào.')),
     chuCard,
     d.online && !d.guest && h('div', { style: 'display:grid;gap:8px' },
       field('Nhóm phát', h('div', { class: 'row' }, gsel, h('button', { class: 'btn small', onclick: e => cmd('group', +gsel.value, e.target) }, 'Phát nhóm này'))),
@@ -2167,7 +2201,7 @@ function rtvSheet(d, info) {
       field('Gửi video lên card', h('div', { class: 'row' }, vsel, vgrp, h('button', { class: 'btn small', disabled: !(info.video || []).length,
         onclick: e => busy(e.target, api('rtvideo.video', { id: d.id, file: vsel.value, group: +vgrp.value }).then(() => toast('Đã gửi: máy RT Videos tải về rồi nạp lên card'))).catch(() => {}) }, 'Gửi'))),
       field('Cập nhật firmware card (vùng cập nhật, golden giữ nguyên)', h('div', { style: 'display:grid;gap:6px' }, fsel,
-        h('label', { class: 'small' }, ask, ' Hỏi người ở máy RT Videos trước khi ghi', h('span', { class: 'muted' }, T(' (bỏ hỏi chỉ có tác dụng trên máy của chủ, khi khóa chủ đang mở)'))),
+        h('label', { class: 'small' }, ask, ' Hỏi người ở máy RT Videos trước khi ghi', h('span', { class: 'muted' }, T(' (bỏ hỏi chỉ có tác dụng trên máy của quản lý, khi khóa chủ đang mở)'))),
         h('button', { class: 'btn bad small', disabled: !(info.fw || []).length, onclick: e => {
           if (!window.confirm(T(`Ghi firmware "${fsel.value}" vào mọi card của "${d.name}" rồi khởi động lại card?`))) return;
           busy(e.target, api('rtvideo.fw', { id: d.id, file: fsel.value, ask: ask.checked ? 1 : 0, reboot: 1 }).then(() => toast('Đã gửi bản cập nhật'))).catch(() => {});
@@ -3110,7 +3144,7 @@ function usbKeySection(op, name, file, use, pwHint) {
 }
 function chuBox() {
   const a = usbKeySection('chu', 'Khóa chủ', 'chu.key', 'Khi không cần ký lệnh, nên khóa lại.', 'Mật khẩu khóa chủ');
-  const b = usbKeySection('bq', 'Khóa bản quyền', 'banquyen.key', 'Trong lúc mở, thợ Tạo mã mạch F103 được trên máy chủ này; mã card chỉ chủ ký.', 'Mật khẩu khóa bản quyền');
+  const b = usbKeySection('bq', 'Khóa bản quyền', 'banquyen.key', 'Trong lúc mở, thợ Tạo mã mạch F103 được trên máy chủ này; mã card chỉ quản lý ký.', 'Mật khẩu khóa bản quyền');
   // khóa ký phát hành (2026-12-20): phathanh.key, CHUNG mật khẩu khóa chủ; chỉ Quản lý; tự khóa sau 30 phút / sau 1 lần ký
   const c = isAdmin() ? usbKeySection('ph', 'Khóa ký phát hành', 'phathanh.key', 'Trong lúc mở, phát hành bản máy chủ (phat_hanh.py) trên chính máy này ký được.', 'Mật khẩu khóa chủ (dùng chung)') : null;
   const refresh = () => { a.refresh(); b.refresh(); if (c) c.refresh(); };
