@@ -7,7 +7,7 @@
  */
 (() => {
 'use strict';
-const APP_VERSION = 'LED Factory 0.50';
+const APP_VERSION = 'LED Factory 0.51';
 const $ = s => document.querySelector(s);
 
 // ---------- tiện ích giao diện ----------
@@ -1957,6 +1957,7 @@ async function vHelpers(el) {
 // 2026-12-21: XƯỞNG - mỗi máy RT Videos thuộc 1 xưởng (tên tự do); tài khoản Kỹ thuật có xưởng chỉ thấy máy của xưởng đó
 const xuongList = names => { const id = 'dl-xuong-' + Math.random().toString(36).slice(2, 8);
   return { id, el: h('datalist', { id }, (names || []).map(x => h('option', { value: x }))) }; };
+const rtvAvail = (r, i) => ((i || {}).os === 'mac' ? r.avail_mac : r.avail_ver) || 0;   // bản app trên máy chủ cho máy đó (Windows / Mac)
 // ---------- RT VIDEOS: máy tính chạy "RT Videos editor" (RTvideos.exe) điều khiển card LED ----------
 // Máy chủ ra lệnh (nhóm / clip / thứ tự / im lặng), gửi video vào 1 nhóm, gửi bản cập nhật FPGA (file đặt sẵn trong web/rtvideo/fw và web/rtvideo/video).
 async function vRtvideo(el) {
@@ -1993,7 +1994,7 @@ async function vRtvideo(el) {
         h('div', { class: 'l' }, h('span', { class: 'dot ' + (d.online ? 'lan' : '') })),
         h('div', { class: 't' }, d.guest ? h('span', { class: 'chip plan' }, 'Khách - chờ duyệt') : '', d.guest ? ' ' : '', (d.state || {}).help_at ? h('span', { class: 'chip void' }, '🆘 Xin hỗ trợ') : '', (d.state || {}).help_at ? ' ' : '', (d.state || {}).ky ? h('span', { class: 'chip plan' }, '🔑 ' + T('Xin ký') + ' ' + ((d.state.ky.cards || []).length) + ' card') : '', (d.state || {}).ky ? ' ' : '', d.name),
         h('div', { class: 'r small' }, d.online ? `${d.path === 1 ? '' : '🌐 '}${st.cards ? st.cards + ' card' : 'Chưa thấy card'}` : (d.last_seen ? dmy(d.last_seen) : '—')),
-        h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${r.avail_ver > inf.ver ? ' → ' + r.avail_ver : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : '', rtvPlace(d.vitri) ? '📍 ' + rtvPlace(d.vitri) : ''].filter(Boolean).join(' · ') || d.id))]; }).filter(Boolean) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào nối vào'))));
+        h('div', { class: 's' }, [inf.host, inf.ver ? `${T('bản')} ${inf.ver}${rtvAvail(r, inf) > inf.ver ? ' → ' + rtvAvail(r, inf) : ''}` : '', st.groups && st.group >= 0 ? `${T('Nhóm')}: ${st.groups[st.group] || st.group + 1}` : '', st.live ? 'Đang phát trực tiếp' : '', rtvPlace(d.vitri) ? '📍 ' + rtvPlace(d.vitri) : ''].filter(Boolean).join(' · ') || d.id))]; }).filter(Boolean) : h('div', { class: 'empty' }, 'Chưa có máy RT Videos nào nối vào'))));
 }
 // vị trí gần đúng của máy RT Videos (theo IP công cộng, chỉ chủ thấy): {vitri: 0 chưa chọn / 1 đồng ý / 2 không, geo, at}
 function rtvPlace(v, long) {
@@ -2176,7 +2177,7 @@ function rtvSheet(d, info) {
       isAdmin() && h('dt', {}, 'Cấu hình máy'), isAdmin() && h('dd', {}, d.cfg ? [rtvCfg(d.cfg), h('div', { class: 'small muted' }, `${T('Cập nhật lúc')} ${dmy(d.cfg.at)} ${hm(d.cfg.at)}`)] : 'Không có (máy khách không gửi cấu hình, hoặc app bản cũ)'),
       h('dt', {}, 'Card'), h('dd', {}, st.cards !== undefined ? `${st.cards}${st.found ? '' : ' (chưa đọc danh sách video)'}` : '—'),
       h('dt', {}, 'Đang phát'), h('dd', {}, st.group >= 0 ? `${groups[st.group] || ''}${st.clip >= 0 && st.clips ? ' · ' + ((st.clips.find(c => c.i === st.clip) || {}).n || '') : ''}${st.bass ? ' · REMIX' : ''}${st.quiet ? ' · im lặng' : ''}` : '—'),
-      h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${info.avail_ver > s0.info.ver ? ' → ' + info.avail_ver + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
+      h('dt', {}, 'Bản app'), h('dd', {}, (s0.info || {}).ver ? `${s0.info.ver}${rtvAvail(info, s0.info) > s0.info.ver ? ' → ' + rtvAvail(info, s0.info) + ' (' + T('tự cập nhật khi app nối lại') + ')' : ''}` : '—'),
       h('dt', {}, 'Mã máy'), h('dd', { class: 'mono' }, d.id),
       h('dt', {}, 'Khóa chủ'), h('dd', {}, !(s0.info || {}).ky ? 'App bản cũ: chưa kiểm chữ ký khóa chủ' : chuPv ? `🔑 Máy của quản lý: ${[chuPv & 1 && T('nạp firmware không hỏi'), chuPv & 2 && T('xem màn hình không hỏi')].filter(Boolean).join(' · ')}` : 'Kiểm chữ ký khóa chủ · không phải máy của quản lý')),
     s0.ky && h('div', { class: 'card' }, h('b', {}, `🔑 ${T('Xin ký mã')} ${(s0.ky.cards || []).length} card ${T('lúc')} ${hm(s0.ky.at)}`),
@@ -2196,8 +2197,8 @@ function rtvSheet(d, info) {
         h('button', { class: 'btn ghost small', onclick: e => cmd('order', 1, e.target) }, 'Ngẫu nhiên'),
         h('button', { class: 'btn ghost small', onclick: e => cmd('quiet', st.quiet ? 0 : 1, e.target) }, st.quiet ? 'Tắt im lặng' : 'Im lặng'),
         h('button', { class: 'btn ghost small', onclick: e => cmd('find', 0, e.target) }, 'Tìm lại card'),
-        info.avail_ver > 0 && h('button', { class: 'btn ghost small', onclick: e => busy(e.target, api('rtvideo.update', { id: d.id }).then(() => toast('Đã gửi bản app: máy RT Videos tải về rồi hỏi mở lại'))).catch(() => {}) },
-          ((s0.info || {}).ver || 0) < info.avail_ver ? '⬆ Cập nhật app' : '↻ Cài lại bản app')),
+        rtvAvail(info, s0.info) > 0 && h('button', { class: 'btn ghost small', onclick: e => busy(e.target, api('rtvideo.update', { id: d.id }).then(() => toast('Đã gửi bản app: máy RT Videos tải về rồi hỏi mở lại'))).catch(() => {}) },
+          ((s0.info || {}).ver || 0) < rtvAvail(info, s0.info) ? '⬆ Cập nhật app' : '↻ Cài lại bản app')),
       field('Gửi video lên card', h('div', { class: 'row' }, vsel, vgrp, h('button', { class: 'btn small', disabled: !(info.video || []).length,
         onclick: e => busy(e.target, api('rtvideo.video', { id: d.id, file: vsel.value, group: +vgrp.value }).then(() => toast('Đã gửi: máy RT Videos tải về rồi nạp lên card'))).catch(() => {}) }, 'Gửi'))),
       field('Cập nhật firmware card (vùng cập nhật, golden giữ nguyên)', h('div', { style: 'display:grid;gap:6px' }, fsel,
